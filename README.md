@@ -21,13 +21,13 @@
 ## 下载
 
 - **最新版安装包**：[GitHub Releases](https://github.com/MuHuaZiCOD/maomao-course-helper/releases/latest)
-- 下载 `猫猫网课助手-v2.2.0-win64.zip`，解压后双击 `猫猫网课助手.exe`。
+- 下载 `MaoMaoHelper-v2.2.0-win64.zip`，解压后双击 `猫猫网课助手.exe`。
 
 ---
 
 ## 一、第一次打开
 
-1. 解压 `猫猫网课助手-v2.2.0-win64.zip` 到任意目录（建议路径不含中文和空格）。
+1. 解压下载的 zip 到任意目录（建议路径不含中文和空格）。
 2. 双击 `猫猫网课助手.exe`。
 3. **第一次**打开会弹出 **软件公告 / 免责声明**：
    - 必须阅读满 **5 秒**；
@@ -336,7 +336,6 @@ webui/             # index.html + app.css + app.js + assets/logo.svg
                    # disclaimer.txt + announcements.json / announcements_ulearning.json
 extensions/        # 内置 SpeedPilot
 tests/             # 本地模拟课件页
-docs/              # 截图
 ```
 
 源码运行：
@@ -377,6 +376,7 @@ python tests/test_fixture.py
 - 倍速过高可能导致平台不记录学习时长；
 - 账号、密码、学习数据只保存在本机；
 - 本程序不提供任何“代刷”“代考”能力。
+
 
 
 
