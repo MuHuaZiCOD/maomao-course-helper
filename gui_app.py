@@ -1,0 +1,1712 @@
+﻿#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""猫猫网课助手 · WebUI（pywebview）后台。
+
+- 主页/账号/网址缩放/扩展/更新公告全部在 webui/ 里；
+- --cli 运行原有 Playwright 自动化；
+- --login 打开 SSO 登录窗口，成功后把会话保存到本机 profile；
+- --selftest 用于打包自检。
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import http.server
+import io
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import zipfile
+from collections import deque
+from functools import partial
+from pathlib import Path
+from typing import Optional
+from urllib.parse import parse_qs, quote, urlparse
+
+import zjy_auto_next as core
+
+APP_NAME = "猫猫网课助手"
+APP_VERSION = "2.2.0"
+START_URL = "https://zjy2.icve.com.cn/study/v2/index"
+SSO_URL = core.SSO_URL
+COURSE_INDEX_URL = core.COURSE_INDEX_URL
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+ANNOUNCEMENTS = [
+    {
+        "version": "1.6.1",
+        "date": "2026-11-25",
+        "notes": [
+            "登录窗口改为指定 SSO 地址：mode=simple，redirect 到 zjy2 管理页（pedding），source=15。",
+            "登录成功检测兼容跳转到 zjy2.icve.com.cn 后的页面。",
+        ],
+    },
+    {
+        "version": "1.6.0",
+        "date": "2026-11-25",
+        "notes": [
+            "界面改为 WebUI：圆角、毛玻璃、阴影、发光和宋体字。",
+            "登录改成独立按钮：先打开 SSO 登录并保存本机会话，登录成功后才可启动浏览器。",
+            "启动浏览器直接进入 study/v2/index，不再自动点「登录」「开始教学」。",
+            "新增扩展管理：安装 ZIP 扩展、启用/禁用、删除（内置 SpeedPilot 可禁用）。",
+            "新增更新公告页。",
+            "网址缩放规则保留：按 URL 包含文字匹配。",
+        ],
+    },
+    {
+        "version": "1.5.0",
+        "date": "2026-11-24",
+        "notes": [
+            "移除按页面类型自动切换缩放，改为网址缩放规则。",
+            "界面加入渐变光影和宋体。",
+        ],
+    },
+    {
+        "version": "1.4.1",
+        "date": "2026-11-24",
+        "notes": [
+            "启动后等 3 秒再检测登录状态。",
+        ],
+    },
+    {
+        "version": "1.4.0",
+        "date": "2026-11-24",
+        "notes": [
+            "浏览器大小可自定义。",
+            "「下一个课件：暂无」后回到课程首页。",
+            "浏览器关闭按未完成处理。",
+        ],
+    },
+]
+
+DEFAULT_CONFIG = {
+    "rate": 3.65,
+    "non_video_wait": 5.0,
+    "post_video_delay": 2.0,
+    "zoom": 0.33,
+}
+
+DEFAULT_ZOOM_RULES = [
+    {"match": "courseware", "zoom": 0.33},
+    {"match": "spoccourseIndex", "zoom": 1.0},
+    {"match": "coursePreview", "zoom": 1.0},
+    {"match": "login", "zoom": 1.0},
+    {"match": "passport", "zoom": 1.0},
+    {"match": "study", "zoom": 0.33},
+    {"match": "zjy2.icve.com.cn", "zoom": 1.0},
+]
+
+ULEARNING_ZOOM_RULES = [
+    {"match": "login", "zoom": 1.0},
+    {"match": "passport", "zoom": 1.0},
+    {"match": "ulearning.cn", "zoom": 1.0},
+]
+
+DEFAULT_MODULE_CONFIGS = {
+    "zjy": {
+        "rate": 3.65,
+        "non_video_wait": 5.0,
+        "post_video_delay": 2.0,
+        "zoom": 0.33,
+    },
+    "ulearning": {
+        "rate": 16.0,
+        "non_video_wait": 5.0,
+        "post_video_delay": 2.0,
+        "zoom": 1.0,
+    },
+}
+
+
+def app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def resource_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", app_dir()))
+    return Path(__file__).resolve().parent
+
+
+def pick_data_dir() -> Path:
+    candidates = [app_dir() / "data"]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(Path(local) / "MaoMaoHelper")
+    candidates.append(Path(os.environ.get("TEMP", ".")) / "MaoMaoHelper")
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return candidate
+        except OSError:
+            continue
+    return app_dir()
+
+
+DATA_DIR = pick_data_dir()
+CONFIG_FILE = DATA_DIR / "settings.json"
+ZOOM_RULES_FILE = DATA_DIR / "zoom_rules.json"
+LOGIN_STATE_FILE = DATA_DIR / "login_state.json"
+LOGIN_LOG = DATA_DIR / "login.log"
+RUN_LOG = DATA_DIR / "run.log"
+STOP_FILE = DATA_DIR / "stop.flag"
+BROWSER_PROFILE = DATA_DIR / "browser-profile"
+ULEARNING_PROFILE = DATA_DIR / "browser-profile-ulearning"
+ULEARNING_LOGIN_STATE = DATA_DIR / "login_state_ulearning.json"
+ULEARNING_LOGIN_LOG = DATA_DIR / "login_ulearning.log"
+ULEARNING_RUN_LOG = DATA_DIR / "run_ulearning.log"
+ULEARNING_STOP_FILE = DATA_DIR / "stop_ulearning.flag"
+ULEARNING_ZOOM_RULES_FILE = DATA_DIR / "zoom_rules_ulearning.json"
+ULEARNING_CREDENTIALS_FILE = DATA_DIR / "ulearning_credentials.json"
+EXTENSIONS_DIR = DATA_DIR / "extensions"
+EXTENSIONS_STATE = DATA_DIR / "extensions.json"
+WEBUI_DIR = resource_dir() / "webui"
+
+
+def external_webview_dir() -> Path:
+    """WebView2 用户数据不能放程序目录：子进程退出时会锁住目录，导致无法删除。"""
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    path = Path(base) / "MaoMaoHelper" / "webview"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        path = Path(tempfile.gettempdir()) / "MaoMaoHelper" / "webview"
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+WEBVIEW_STORAGE_DIR = external_webview_dir()
+_JOB_HANDLE = None
+
+
+def install_kill_on_close_job() -> bool:
+    """把当前进程放进 Job Object；主进程退出时系统会终止 WebView2/Edge 子进程。"""
+    global _JOB_HANDLE
+    if os.name != "nt" or _JOB_HANDLE is not None:
+        return _JOB_HANDLE is not None
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_ulonglong),
+                ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong),
+                ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong),
+                ("OtherTransferCount", ctypes.c_ulonglong),
+            ]
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        handle = kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            return False
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(
+            handle, 9, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            kernel32.CloseHandle(handle)
+            return False
+        if not kernel32.AssignProcessToJobObject(handle, kernel32.GetCurrentProcess()):
+            kernel32.CloseHandle(handle)
+            return False
+        _JOB_HANDLE = handle
+        return True
+    except Exception:
+        return False
+
+
+BUNDLED_EXT_DIR = resource_dir() / "extensions" / "speedpilot-extension"
+DISCLAIMER_FILE = WEBUI_DIR / "disclaimer.txt"
+DATA_DISCLAIMER_FILE = DATA_DIR / "disclaimer.txt"
+ANNOUNCEMENTS_FILE = WEBUI_DIR / "announcements.json"
+ULEARNING_ANNOUNCEMENTS_FILE = WEBUI_DIR / "announcements_ulearning.json"
+ASSET_LOGO_DIR = WEBUI_DIR / "assets"
+DEFAULT_LOGO_FILE = ASSET_LOGO_DIR / "logo.svg"
+LOGO_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".svg")
+UPLOAD_LOGO_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+LOGO_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+             ".webp": "image/webp", ".svg": "image/svg+xml"}
+
+MODULE_SPECS = {
+    "zjy": {
+        "id": "zjy",
+        "name": "智慧职教",
+        "start_url": START_URL,
+        "login_url": SSO_URL,
+        "announcements": ANNOUNCEMENTS_FILE,
+        "profile": BROWSER_PROFILE,
+        "login_state": LOGIN_STATE_FILE,
+        "login_log": LOGIN_LOG,
+        "run_log": RUN_LOG,
+        "stop_file": STOP_FILE,
+        "zoom_rules": ZOOM_RULES_FILE,
+        "next_selectors": [],
+        "course_index": COURSE_INDEX_URL,
+        "login_host": "zjy2.icve.com.cn",
+    },
+    "ulearning": {
+        "id": "ulearning",
+        "name": "优学院",
+        "start_url": "https://umooc.ulearning.cn/pc.html#/login",
+        "login_url": "https://umooc.ulearning.cn/pc.html#/login",
+        "announcements": ULEARNING_ANNOUNCEMENTS_FILE,
+        "profile": ULEARNING_PROFILE,
+        "login_state": ULEARNING_LOGIN_STATE,
+        "login_log": ULEARNING_LOGIN_LOG,
+        "run_log": ULEARNING_RUN_LOG,
+        "stop_file": ULEARNING_STOP_FILE,
+        "zoom_rules": ULEARNING_ZOOM_RULES_FILE,
+        "next_selectors": [".next-page-btn", ".next-btn"],
+        "course_index": "https://www.ulearning.cn/",
+        "login_host": "ulearning.cn",
+    },
+}
+
+
+def module_spec(module_id: str) -> dict:
+    return MODULE_SPECS.get(module_id, MODULE_SPECS["zjy"])
+
+
+def load_umooc_credentials() -> dict:
+    raw = read_json(ULEARNING_CREDENTIALS_FILE, {})
+    if not isinstance(raw, dict):
+        return {}
+    username = str(raw.get("username", "")).strip()
+    password = ""
+    if raw.get("password_b64"):
+        try:
+            password = base64.b64decode(str(raw["password_b64"])).decode("utf-8")
+        except Exception:
+            password = ""
+    if not password:
+        password = str(raw.get("password", ""))
+    if not username or not password:
+        return {}
+    return {"username": username, "password": password}
+
+
+def umooc_credential_state() -> dict:
+    creds = load_umooc_credentials()
+    return {
+        "saved": bool(creds),
+        "username": creds.get("username", ""),
+        "path": str(ULEARNING_CREDENTIALS_FILE),
+    }
+
+
+def save_umooc_credentials(username: str, password: str) -> dict:
+    username = str(username or "").strip()
+    password = str(password or "")
+    if not username:
+        return {"ok": False, "error": "请输入优学院账号"}
+    existing = load_umooc_credentials()
+    if not password:
+        if existing.get("password"):
+            password = existing["password"]
+        else:
+            return {"ok": False, "error": "请输入优学院密码"}
+    payload = {
+        "username": username,
+        "password_b64": base64.b64encode(password.encode("utf-8")).decode("ascii"),
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    try:
+        write_json_atomic(ULEARNING_CREDENTIALS_FILE, payload)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "credentials_saved": True, "username": username}
+
+
+def clear_umooc_credentials() -> dict:
+    try:
+        ULEARNING_CREDENTIALS_FILE.unlink(missing_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "credentials_saved": False}
+
+
+def load_disclaimer() -> str:
+    for path in (DATA_DISCLAIMER_FILE, DISCLAIMER_FILE):
+        try:
+            if path.is_file():
+                text = path.read_text(encoding="utf-8-sig").strip()
+                if text:
+                    return text
+        except OSError:
+            continue
+    return ("免责声明：本程序仅供个人学习和研究使用，严禁用于商业或非法用途。"
+            "使用本程序产生的一切后果由用户自行承担。")
+
+
+def announcement_candidates(path: Optional[Path] = None) -> list[Path]:
+    target = Path(path) if path else ANNOUNCEMENTS_FILE
+    return [target] if target.is_file() else []
+
+
+def normalize_announcements(raw) -> list[dict]:
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    clean = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        version = str(item.get("version", "")).strip()
+        if not version:
+            continue
+        notes = item.get("notes", [])
+        if not isinstance(notes, list):
+            notes = [str(notes)]
+        clean.append({
+            "version": version,
+            "date": str(item.get("date", "")),
+            "notes": [str(note) for note in notes],
+        })
+    return clean
+
+
+def load_announcements_with_status(path: Optional[Path] = None) -> tuple[list[dict], str, Optional[Path]]:
+    errors = []
+    for candidate in announcement_candidates(path):
+        try:
+            raw = json.loads(candidate.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            errors.append(f"{candidate.name}: {exc}")
+            continue
+        clean = normalize_announcements(raw)
+        if clean:
+            message = "；".join(errors[:1]) if errors else ""
+            return clean, message, candidate
+        errors.append(f"{candidate.name}: 格式不正确，需要数组或单个对象")
+    message = "；".join(errors[:2]) if errors else "未找到公告文件"
+    return list(ANNOUNCEMENTS), message, None
+
+
+def load_announcements(path: Optional[Path] = None) -> list[dict]:
+    return load_announcements_with_status(path)[0]
+
+
+def save_announcements(text: str) -> dict:
+    try:
+        raw = json.loads(text)
+    except Exception as exc:
+        return {"ok": False, "error": f"JSON 格式错误：{exc}"}
+    clean = normalize_announcements(raw)
+    if not clean:
+        return {"ok": False, "error": "公告需要包含 version 和 notes"}
+    try:
+        write_json_atomic(ANNOUNCEMENTS_FILE, clean)
+        return {"ok": True, "count": len(clean)}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def open_announcements_file() -> dict:
+    try:
+        anns, _error, source = load_announcements_with_status()
+        target = source or ANNOUNCEMENTS_FILE
+        if not target.is_file():
+            write_json_atomic(target, anns)
+        os.startfile(str(target))  # type: ignore[attr-defined]
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def logo_candidates() -> list[Path]:
+    roots = [ASSET_LOGO_DIR]
+    result = []
+    seen = set()
+    for root in roots:
+        for ext in LOGO_EXTS:
+            path = root / f"logo{ext}"
+            if path.is_file():
+                key = str(path.resolve())
+                if key not in seen:
+                    result.append(path)
+                    seen.add(key)
+    return result
+
+
+def current_logo_path() -> Path:
+    candidates = logo_candidates()
+    return candidates[0] if candidates else DEFAULT_LOGO_FILE
+
+
+def current_logo_version() -> str:
+    path = current_logo_path()
+    try:
+        return str(int(path.stat().st_mtime_ns))
+    except OSError:
+        return "0"
+
+
+def restore_default_logo() -> dict:
+    removed = False
+    for ext in LOGO_EXTS:
+        path = ASSET_LOGO_DIR / f"logo{ext}"
+        try:
+            if path.is_file():
+                path.unlink()
+                removed = True
+        except OSError:
+            pass
+    return {"ok": True, "removed": removed}
+
+
+def save_logo(filename: str, b64_data: str) -> dict:
+    suffix = Path(filename).suffix.lower()
+    if suffix not in UPLOAD_LOGO_EXTS:
+        return {"ok": False, "error": "Logo 只支持 PNG / JPG / WebP"}
+    try:
+        payload = b64_data.split(",", 1)[-1]
+        data = base64.b64decode(payload)
+    except Exception as exc:
+        return {"ok": False, "error": f"图片数据无效：{exc}"}
+    if len(data) > 10 * 1024 * 1024:
+        return {"ok": False, "error": "Logo 超过 10MB"}
+    try:
+        for ext in LOGO_EXTS:
+            old = ASSET_LOGO_DIR / f"logo{ext}"
+            if old.is_file():
+                old.unlink()
+        target = ASSET_LOGO_DIR / f"logo{suffix}"
+        target.write_bytes(data)
+        return {"ok": True, "logo_version": current_logo_version()}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def write_json_atomic(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path: Path, default):
+    try:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        pass
+    return default
+
+
+def kill_tree(pid: int) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW,
+                timeout=10,
+            )
+        else:
+            os.kill(pid, 9)
+    except Exception:
+        pass
+
+
+def self_command(*args: str) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *args]
+    return [sys.executable, str(Path(__file__).resolve()), *args]
+
+
+# --------------------------------------------------------------------------- #
+# SSO 登录子进程
+# --------------------------------------------------------------------------- #
+
+def run_login_helper(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--module", default="zjy")
+    parser.add_argument("--login-url", default=SSO_URL)
+    parser.add_argument("--profile", default=str(BROWSER_PROFILE))
+    parser.add_argument("--login-state", default=str(LOGIN_STATE_FILE))
+    parser.add_argument("--login-log", default=str(LOGIN_LOG))
+    opts = parser.parse_args(argv or [])
+
+    from playwright.sync_api import sync_playwright
+
+    profile = Path(opts.profile)
+    state_file = Path(opts.login_state)
+    login_log = Path(opts.login_log)
+    login_url = opts.login_url
+    module_id = opts.module if opts.module in MODULE_SPECS else "zjy"
+    login_host = module_spec(module_id)["login_host"]
+
+    login_log.parent.mkdir(parents=True, exist_ok=True)
+    login_log.write_text("", encoding="utf-8")
+    log_handle = login_log.open("a", encoding="utf-8", buffering=1)
+
+    def note(message: str) -> None:
+        line = f"{time.strftime('%H:%M:%S')}  {message}"
+        try:
+            log_handle.write(line + "\n")
+            print(line)
+        except Exception:
+            pass
+
+    note(f"打开{module_spec(module_id)['name']}登录窗口…")
+    success = False
+    final_url = ""
+    try:
+        with sync_playwright() as playwright:
+            context = playwright.chromium.launch_persistent_context(
+                str(profile),
+                channel="msedge",
+                headless=False,
+                no_viewport=True,
+                args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+                ignore_default_args=["--enable-automation"],
+            )
+            context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+            )
+            pages = context.pages
+            page = pages[0] if pages else context.new_page()
+            try:
+                page.bring_to_front()
+            except Exception:
+                pass
+            page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
+            note("请在登录窗口里完成登录；登录成功后窗口会自动关闭。")
+            page.wait_for_timeout(3000)
+
+            deadline = time.time() + 15 * 60
+            cookie_re = re.compile(r"token|auth|session|ticket|jwt|sso|user", re.I)
+            while time.time() < deadline:
+                if page.is_closed():
+                    note("登录窗口被关闭，未检测到登录成功。")
+                    break
+                current_url = ""
+                try:
+                    current_url = page.url
+                except Exception:
+                    pass
+                cookies = []
+                try:
+                    cookies = context.cookies()
+                except Exception:
+                    pass
+                parsed = urlparse(current_url)
+                host = parsed.hostname or ""
+                if module_id == "zjy":
+                    auth_cookie = any(
+                        "icve.com.cn" in str(cookie.get("domain", ""))
+                        and cookie_re.search(str(cookie.get("name", "")))
+                        for cookie in cookies
+                    )
+                    on_login = "sso.icve.com.cn" in host
+                    url_ok = "zjy2.icve.com.cn" in host and "login" not in current_url.lower()
+                else:
+                    auth_cookie = any(
+                        "ulearning.cn" in str(cookie.get("domain", ""))
+                        and cookie_re.search(str(cookie.get("name", "")))
+                        for cookie in cookies
+                    )
+                    on_login = "login" in current_url.lower() or "auth" in current_url.lower()
+                    url_ok = ("ulearning.cn" in host and
+                              any(part in parsed.path.lower()
+                                  for part in ("/study", "/course", "/student", "/learn", "/class")))
+                text_ok = False
+                try:
+                    text_ok = page.evaluate(
+                        "() => /退出登录|我的课程|学习空间|我的班级|个人中心|登录成功/"
+                        ".test(document.body.innerText || '')"
+                    )
+                    if module_id != "zjy" and text_ok:
+                        body_text = page.evaluate("() => document.body.innerText || ''")
+                        text_ok = not re.search(r"登录\s*[/|]\s*注册", body_text)
+                except Exception:
+                    pass
+                if module_id == "zjy":
+                    good = text_ok or url_ok or (auth_cookie and not on_login)
+                else:
+                    good = text_ok or url_ok
+                if good:
+                    success = True
+                    final_url = current_url
+                    note(f"登录成功：{current_url}（cookie {len(cookies)} 个）")
+                    break
+                page.wait_for_timeout(1000)
+
+            if success:
+                state = {
+                    "logged_in": True,
+                    "time": time.time(),
+                    "time_text": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "url": final_url,
+                    "cookies": len(context.cookies()),
+                    "module": module_id,
+                }
+                write_json_atomic(state_file, state)
+                note("账号会话已保存到本机，正在关闭登录窗口…")
+                page.wait_for_timeout(1200)
+            else:
+                note("未完成登录。请重新点「打开登录」再试。")
+            try:
+                context.close()
+            except Exception:
+                pass
+    except Exception as exc:
+        note(f"登录窗口异常：{exc}")
+        note(traceback.format_exc())
+    finally:
+        try:
+            log_handle.close()
+        except Exception:
+            pass
+    return 0 if success else 2
+
+
+# --------------------------------------------------------------------------- #
+# 扩展管理
+# --------------------------------------------------------------------------- #
+
+class ExtensionStore:
+    def __init__(self) -> None:
+        EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        state = read_json(EXTENSIONS_STATE, {})
+        if not isinstance(state, dict):
+            state = {}
+        self.bundled_enabled = bool(state.get("bundled_enabled", True))
+        self.installed = state.get("installed", [])
+        if not isinstance(self.installed, list):
+            self.installed = []
+
+    def _save(self) -> None:
+        write_json_atomic(EXTENSIONS_STATE, {
+            "bundled_enabled": bool(self.bundled_enabled),
+            "installed": self.installed,
+        })
+
+    @staticmethod
+    def _manifest(path: Path) -> dict:
+        raw = read_json(path / "manifest.json", {})
+        return raw if isinstance(raw, dict) else {}
+
+    def _bundled_manifest(self) -> dict:
+        return self._manifest(BUNDLED_EXT_DIR) if BUNDLED_EXT_DIR.is_dir() else {}
+
+    @staticmethod
+    def _icon_from_value(value) -> str:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            def size_key(key):
+                try:
+                    return int(key)
+                except (TypeError, ValueError):
+                    return 0
+            for key in sorted(value, key=size_key, reverse=True):
+                item = value.get(key)
+                if isinstance(item, str) and item.strip():
+                    return item
+        return ""
+
+    @classmethod
+    def _icon_rel(cls, manifest: dict) -> str:
+        rel = cls._icon_from_value(manifest.get("icons"))
+        if rel:
+            return rel
+        for section in ("action", "browser_action", "page_action"):
+            block = manifest.get(section)
+            if isinstance(block, dict):
+                rel = cls._icon_from_value(block.get("default_icon"))
+                if rel:
+                    return rel
+        return ""
+
+    def _root_for(self, ext_id: str) -> Optional[Path]:
+        if ext_id == "speedpilot":
+            return BUNDLED_EXT_DIR
+        for entry in self.installed:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("id")) == ext_id:
+                return EXTENSIONS_DIR / str(entry.get("folder", ""))
+        return None
+
+    def icon_path(self, ext_id: str) -> Optional[Path]:
+        root = self._root_for(ext_id)
+        if root is None or not root.is_dir():
+            return None
+        manifest = self._manifest(root)
+        rel = self._icon_rel(manifest)
+        if not rel:
+            return None
+        try:
+            target = (root / rel).resolve()
+            root_resolved = root.resolve()
+            if root_resolved not in target.parents:
+                return None
+            if target.is_file() and target.suffix.lower() in (".png", ".jpg", ".jpeg",
+                                                              ".webp", ".gif", ".svg", ".ico"):
+                return target
+        except OSError:
+            pass
+        return None
+
+    def icon_url(self, ext_id: str) -> str:
+        icon = self.icon_path(ext_id)
+        if icon is None:
+            return ""
+        try:
+            version = icon.stat().st_mtime_ns
+        except OSError:
+            version = 0
+        return f"/api/extension_icon?id={quote(ext_id, safe='')}&v={version}"
+
+    def list(self) -> list[dict]:
+        items: list[dict] = []
+        bundled = self._bundled_manifest()
+        if bundled:
+            items.append({
+                "id": "speedpilot",
+                "name": str(bundled.get("name", "SpeedPilot")),
+                "version": str(bundled.get("version", "")),
+                "enabled": bool(self.bundled_enabled),
+                "bundled": True,
+                "icon_url": self.icon_url("speedpilot"),
+            })
+        for entry in self.installed:
+            if not isinstance(entry, dict):
+                continue
+            folder = str(entry.get("folder", ""))
+            path = EXTENSIONS_DIR / folder
+            manifest = self._manifest(path)
+            if not manifest:
+                continue
+            ext_id = str(entry.get("id", folder))
+            items.append({
+                "id": ext_id,
+                "name": str(entry.get("name") or manifest.get("name", folder)),
+                "version": str(entry.get("version") or manifest.get("version", "")),
+                "enabled": bool(entry.get("enabled", True)),
+                "bundled": False,
+                "icon_url": self.icon_url(ext_id),
+            })
+        return items
+
+    def paths(self) -> list[Path]:
+        result: list[Path] = []
+        if self.bundled_enabled and (BUNDLED_EXT_DIR / "manifest.json").is_file():
+            result.append(BUNDLED_EXT_DIR)
+        for entry in self.installed:
+            if not isinstance(entry, dict) or not entry.get("enabled", True):
+                continue
+            path = EXTENSIONS_DIR / str(entry.get("folder", ""))
+            if (path / "manifest.json").is_file():
+                result.append(path)
+        return result
+
+    def toggle(self, ext_id: str, enabled: bool) -> dict:
+        with self.lock:
+            if ext_id == "speedpilot":
+                self.bundled_enabled = bool(enabled)
+                self._save()
+                return {"ok": True}
+            for entry in self.installed:
+                if isinstance(entry, dict) and str(entry.get("id")) == ext_id:
+                    entry["enabled"] = bool(enabled)
+                    self._save()
+                    return {"ok": True}
+            return {"ok": False, "error": "扩展不存在"}
+
+    def remove(self, ext_id: str) -> dict:
+        with self.lock:
+            if ext_id == "speedpilot":
+                return {"ok": False, "error": "内置扩展只能禁用，不能删除"}
+            for entry in list(self.installed):
+                if isinstance(entry, dict) and str(entry.get("id")) == ext_id:
+                    folder = EXTENSIONS_DIR / str(entry.get("folder", ""))
+                    shutil.rmtree(folder, ignore_errors=True)
+                    self.installed.remove(entry)
+                    self._save()
+                    return {"ok": True}
+            return {"ok": False, "error": "扩展不存在"}
+
+    def install_zip(self, filename: str, b64_data: str) -> dict:
+        try:
+            payload = b64_data.split(",", 1)[-1]
+            data = base64.b64decode(payload)
+            if len(data) > 200 * 1024 * 1024:
+                return {"ok": False, "error": "扩展包超过 200MB"}
+            tmp = Path(tempfile.mkdtemp(prefix="zjy-ext-"))
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    archive.extractall(tmp)
+                manifests = sorted(
+                    tmp.rglob("manifest.json"),
+                    key=lambda p: len(p.relative_to(tmp).parts),
+                )
+                if not manifests:
+                    return {"ok": False, "error": "压缩包里没有 manifest.json"}
+                source = manifests[0].parent
+                manifest = self._manifest(source)
+                name = str(manifest.get("name") or Path(filename).stem)
+                version = str(manifest.get("version") or "")
+                slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-") or "extension"
+                slug = f"{slug}-{version}".strip("-") if version else slug
+                target = EXTENSIONS_DIR / slug
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(source, target)
+
+                ext_id = f"installed:{slug}"
+                with self.lock:
+                    self.installed = [
+                        entry for entry in self.installed
+                        if not (isinstance(entry, dict) and entry.get("id") == ext_id)
+                    ]
+                    self.installed.append({
+                        "id": ext_id,
+                        "name": name,
+                        "version": version,
+                        "folder": slug,
+                        "enabled": True,
+                    })
+                    self._save()
+                return {"ok": True, "name": name, "version": version}
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+
+# --------------------------------------------------------------------------- #
+# WebUI API
+# --------------------------------------------------------------------------- #
+
+class WebApi:
+    def __init__(self) -> None:
+        self.window = None
+        self.proc: Optional[subprocess.Popen] = None
+        self.login_proc: Optional[subprocess.Popen] = None
+        self.stop_requested = False
+        self.stop_deadline = 0.0
+        self.log_pos = 0
+        self.logs: deque[str] = deque(maxlen=500)
+        self.login_pos = 0
+        self.login_logs: deque[str] = deque(maxlen=200)
+        self.exit_code: Optional[int] = None
+        self.extensions = ExtensionStore()
+        self.lock = threading.Lock()
+        self.settings = self._load_settings()
+        self.active_module = self.settings["active_module"]
+        self.config = self.settings["modules"][self.active_module]
+        self.zoom_rules = self._load_zoom_rules(self.active_module)
+
+    # ---- settings / module config ----
+    def _load_settings(self) -> dict:
+        raw = read_json(CONFIG_FILE, {})
+        if not isinstance(raw, dict):
+            raw = {}
+        nested = isinstance(raw.get("modules"), dict)
+        try:
+            settings_version = int(raw.get("settings_version", 1))
+        except (TypeError, ValueError):
+            settings_version = 1
+        modules: dict[str, dict] = {}
+        for module_id, defaults in DEFAULT_MODULE_CONFIGS.items():
+            source = raw.get("modules", {}).get(module_id, {}) if nested else (
+                raw if module_id == "zjy" else {}
+            )
+            if not isinstance(source, dict):
+                source = {}
+            config = dict(defaults)
+            for key in config:
+                if key in source:
+                    try:
+                        config[key] = float(source[key])
+                    except (TypeError, ValueError):
+                        pass
+            spec = module_spec(module_id)
+            config["start_url"] = str(source.get("start_url") or spec["start_url"]).strip()
+            config["login_url"] = str(source.get("login_url") or spec["login_url"]).strip()
+            if module_id == "ulearning" and settings_version < 2:
+                config["start_url"] = spec["start_url"]
+                config["login_url"] = spec["login_url"]
+            if (module_id == "ulearning" and settings_version < 3
+                    and abs(float(config.get("rate", 0)) - 1.5) < 1e-9):
+                config["rate"] = 16.0
+            modules[module_id] = config
+        active = raw.get("active_module", "zjy") if nested else "zjy"
+        if active not in modules:
+            active = "zjy"
+        return {"active_module": active, "modules": modules, "settings_version": 3}
+
+    def _save_settings(self) -> None:
+        self.settings["active_module"] = self.active_module
+        self.settings["modules"][self.active_module] = dict(self.config)
+        self.settings["settings_version"] = 3
+        write_json_atomic(CONFIG_FILE, self.settings)
+
+    def _load_zoom_rules(self, module_id: str) -> list[dict]:
+        spec = module_spec(module_id)
+        raw = read_json(spec["zoom_rules"], None)
+        if isinstance(raw, list):
+            rules = []
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                match = str(item.get("match", "")).strip()
+                if not match:
+                    continue
+                try:
+                    zoom = min(2.0, max(0.1, float(item.get("zoom", 1.0))))
+                except (TypeError, ValueError):
+                    continue
+                rules.append({"match": match, "zoom": zoom})
+            return rules
+        defaults = DEFAULT_ZOOM_RULES if module_id == "zjy" else ULEARNING_ZOOM_RULES
+        return [dict(rule) for rule in defaults]
+
+    def _save_config(self) -> None:
+        self._save_settings()
+
+    def _save_zoom_rules(self) -> None:
+        spec = module_spec(self.active_module)
+        write_json_atomic(spec["zoom_rules"], self.zoom_rules)
+
+    def switch_module(self, module_id: str) -> dict:
+        with self.lock:
+            if module_id not in MODULE_SPECS:
+                return {"ok": False, "error": "模块不存在"}
+            if module_id == self.active_module:
+                return {"ok": True, "active_module": module_id}
+            if self.proc is not None or self._login_running():
+                return {"ok": False, "error": "请先停止当前模块的浏览器/登录窗口"}
+            if self.login_proc is not None and self.login_proc.poll() is not None:
+                self.login_proc = None
+            self.settings["modules"][self.active_module] = dict(self.config)
+            self.active_module = module_id
+            self.settings["active_module"] = module_id
+            self.config = dict(self.settings["modules"][module_id])
+            self.zoom_rules = self._load_zoom_rules(module_id)
+            self._save_settings()
+            self.logs.clear()
+            self.log_pos = 0
+            self.login_logs.clear()
+            self.login_pos = 0
+            self.exit_code = None
+            self.stop_requested = False
+            return {"ok": True, "active_module": module_id}
+
+    # ---- logs ----
+    def _drain(self, path: Path, pos_attr: str, target: deque[str]) -> None:
+        try:
+            if not path.is_file():
+                return
+            pos = getattr(self, pos_attr)
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                handle.seek(pos)
+                while True:
+                    line = handle.readline()
+                    if not line:
+                        break
+                    if not line.endswith("\n"):
+                        break
+                    setattr(self, pos_attr, handle.tell())
+                    text = line.rstrip("\r\n")
+                    if text:
+                        target.append(text)
+        except Exception:
+            pass
+
+    def _drain_logs(self) -> None:
+        spec = module_spec(self.active_module)
+        self._drain(spec["run_log"], "log_pos", self.logs)
+        self._drain(spec["login_log"], "login_pos", self.login_logs)
+
+    # ---- login state ----
+    def _login_info(self, module_id: Optional[str] = None) -> dict:
+        spec = module_spec(module_id or self.active_module)
+        raw = read_json(spec["login_state"], {})
+        return raw if isinstance(raw, dict) and raw.get("logged_in") else {}
+
+    def _login_running(self) -> bool:
+        return self.login_proc is not None and self.login_proc.poll() is None
+
+    # ---- process helpers ----
+    def _spawn(self, command: list[str]) -> subprocess.Popen:
+        return subprocess.Popen(
+            command,
+            cwd=str(app_dir()),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+        )
+
+    def _finish_if_exited(self) -> None:
+        if self.proc is not None:
+            code = self.proc.poll()
+            if code is not None:
+                self.exit_code = code
+                self.proc = None
+                self.stop_requested = False
+                self.stop_deadline = 0.0
+        if self.proc is not None and self.stop_requested and self.stop_deadline:
+            if time.time() > self.stop_deadline:
+                kill_tree(self.proc.pid)
+                self.stop_deadline = time.time() + 8
+
+    # ---- public API ----
+    def get_state(self) -> dict:
+        try:
+            return self._get_state()
+        except Exception as exc:
+            return {"ok": False, "error": f"后台状态读取失败：{type(exc).__name__}: {exc}"}
+
+    def _get_state(self) -> dict:
+        with self.lock:
+            self._finish_if_exited()
+            self._drain_logs()
+            spec = module_spec(self.active_module)
+            login = self._login_info()
+            login_running = self._login_running()
+            login_error = ""
+            if self.login_proc is not None and not login_running:
+                code = self.login_proc.returncode
+                if code not in (0, None) and not login:
+                    login_error = self.login_logs[-1] if self.login_logs else "登录未完成"
+                self.login_proc = None
+            announcements, announcement_error, announcement_source = load_announcements_with_status(
+                spec["announcements"])
+            credential_state = umooc_credential_state()
+            running = self.proc is not None
+            if running:
+                status = "运行中"
+            elif self.active_module == "ulearning":
+                status = "账号已保存" if credential_state["saved"] else "未保存账号"
+            elif login_running:
+                status = "登录中…"
+            elif login:
+                status = "已就绪"
+            else:
+                status = "未登录"
+            return {
+                "ok": True,
+                "version": APP_VERSION,
+                "app_name": APP_NAME,
+                "active_module": self.active_module,
+                "module_name": spec["name"],
+                "modules": [
+                    {"id": module_id, "name": module_spec(module_id)["name"]}
+                    for module_id in MODULE_SPECS
+                ],
+                "start_url": self.config.get("start_url") or spec["start_url"],
+                "login_url": self.config.get("login_url") or spec["login_url"],
+                "sso_url": self.config.get("login_url") or spec["login_url"],
+                "disclaimer": load_disclaimer(),
+                "logged_in": bool(login),
+                "login": login,
+                "login_running": login_running,
+                "login_error": login_error,
+                "credentials_saved": credential_state["saved"],
+                "umooc_username": credential_state["username"],
+                "credentials_path": credential_state["path"],
+                "login_logs": list(self.login_logs)[-80:],
+                "running": running,
+                "stop_requested": self.stop_requested,
+                "status": status,
+                "exit_code": self.exit_code,
+                "logs": list(self.logs)[-350:],
+                "config": {
+                    "rate": self.config["rate"],
+                    "non_video_wait": self.config["non_video_wait"],
+                    "post_video_delay": self.config["post_video_delay"],
+                    "default_zoom": round(self.config["zoom"] * 100),
+                    "start_url": self.config.get("start_url") or spec["start_url"],
+                    "login_url": self.config.get("login_url") or spec["login_url"],
+                },
+                "zoom_rules": [
+                    {"match": rule["match"], "zoom": round(float(rule["zoom"]) * 100)}
+                    for rule in self.zoom_rules
+                ],
+                "extensions": self.extensions.list(),
+                "announcements": announcements,
+                "announcement_error": announcement_error,
+                "announcement_source": str(announcement_source or spec["announcements"]),
+                "announcement_file": str(spec["announcements"]),
+                "logo_version": current_logo_version(),
+                "logo_path": str(current_logo_path()),
+            }
+
+    def save_config(self, data: dict) -> dict:
+        with self.lock:
+            try:
+                rate = float(data.get("rate", self.config["rate"]))
+                nonvideo = float(data.get("non_video_wait", self.config["non_video_wait"]))
+                postdelay = float(data.get("post_video_delay", self.config["post_video_delay"]))
+                default_zoom = float(data.get("default_zoom", self.config["zoom"] * 100))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "参数格式不对"}
+            start_url = str(data.get("start_url", self.config.get("start_url", ""))).strip()
+            login_url = str(data.get("login_url", self.config.get("login_url", ""))).strip()
+            for label, url in (("起始网址", start_url), ("登录网址", login_url)):
+                if not re.match(r"^https?://", url, re.I):
+                    return {"ok": False, "error": f"{label}必须以 http:// 或 https:// 开头"}
+            self.config = {
+                "rate": min(16.0, max(0.1, rate)),
+                "non_video_wait": min(120.0, max(0.0, nonvideo)),
+                "post_video_delay": min(60.0, max(0.0, postdelay)),
+                "zoom": min(2.0, max(0.1, default_zoom / 100.0)),
+                "start_url": start_url,
+                "login_url": login_url,
+            }
+            self._save_config()
+            return {"ok": True, "config": self.config}
+
+    def save_zoom_rules(self, rules: list[dict]) -> dict:
+        clean = []
+        for item in rules or []:
+            if not isinstance(item, dict):
+                continue
+            match = str(item.get("match", "")).strip()
+            if not match:
+                continue
+            try:
+                zoom = float(item.get("zoom", 100))
+            except (TypeError, ValueError):
+                continue
+            clean.append({"match": match, "zoom": min(200.0, max(10.0, zoom)) / 100.0})
+        with self.lock:
+            self.zoom_rules = clean
+            self._save_zoom_rules()
+        return {"ok": True}
+
+    def save_umooc_account(self, username: str, password: str) -> dict:
+        with self.lock:
+            result = save_umooc_credentials(username, password)
+            return result
+
+    def clear_umooc_account(self) -> dict:
+        with self.lock:
+            return clear_umooc_credentials()
+
+    def login(self) -> dict:
+        with self.lock:
+            if self.active_module == "ulearning":
+                return {"ok": False, "error": "优学院请直接在「账号」里保存账号密码，不需要登录窗口"}
+            if self.proc is not None:
+                return {"ok": False, "error": "自动化浏览器正在运行，请先停止"}
+            if self._login_running():
+                return {"ok": False, "error": "登录窗口已经打开"}
+            spec = module_spec(self.active_module)
+            try:
+                spec["login_log"].write_text("", encoding="utf-8")
+            except OSError:
+                pass
+            self.login_logs.clear()
+            self.login_pos = 0
+            command = self_command(
+                "--login",
+                "--module", self.active_module,
+                "--login-url", self.config.get("login_url") or spec["login_url"],
+                "--profile", str(spec["profile"]),
+                "--login-state", str(spec["login_state"]),
+                "--login-log", str(spec["login_log"]),
+            )
+            try:
+                self.login_proc = self._spawn(command)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True}
+
+    def start(self) -> dict:
+        with self.lock:
+            if self.proc is not None:
+                return {"ok": False, "error": "已经在运行"}
+            if self._login_running():
+                return {"ok": False, "error": "登录窗口还开着"}
+            spec = module_spec(self.active_module)
+            is_umooc = self.active_module == "ulearning"
+            if is_umooc:
+                creds = load_umooc_credentials()
+                if not creds:
+                    return {"ok": False, "error": "请先在「账号」里填写并保存优学院账号密码"}
+            else:
+                if not self._login_info():
+                    return {"ok": False, "error": f"请先完成{spec['name']}登录"}
+                if not (spec["profile"] / "Default").is_dir():
+                    return {"ok": False, "error": "本机登录数据不完整，请重新登录"}
+            self._save_settings()
+            try:
+                write_json_atomic(spec["zoom_rules"], self.zoom_rules)
+            except OSError:
+                pass
+            try:
+                spec["run_log"].write_text("", encoding="utf-8")
+                spec["stop_file"].unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.logs.clear()
+            self.log_pos = 0
+            self.exit_code = None
+            self.stop_requested = False
+
+            command = self_command(
+                "--cli",
+                "--url", (self.config.get("login_url") if is_umooc else self.config.get("start_url"))
+                or spec["start_url"],
+                "--rate", f"{self.config['rate']:.2f}",
+                "--non-video-wait", f"{self.config['non_video_wait']:g}",
+                "--post-video-delay", f"{self.config['post_video_delay']:g}",
+                "--zoom", f"{self.config['zoom']:.2f}",
+                "--zoom-rules-file", str(spec["zoom_rules"]),
+                "--profile", str(spec["profile"]),
+                "--log-file", str(spec["run_log"]),
+                "--stop-file", str(spec["stop_file"]),
+            )
+            if is_umooc:
+                command.extend([
+                    "--platform", "umooc",
+                    "--credentials-file", str(ULEARNING_CREDENTIALS_FILE),
+                    "--no-extension",
+                ])
+            else:
+                command.extend(["--course-index-url", spec["course_index"]])
+                for selector in spec["next_selectors"]:
+                    command.extend(["--next-selector", selector])
+                ext_paths = self.extensions.paths()
+                for path in ext_paths:
+                    command.extend(["--extension-dir", str(path)])
+                if not ext_paths:
+                    command.append("--no-extension")
+            try:
+                self.proc = self._spawn(command)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True}
+
+    def stop(self) -> dict:
+        with self.lock:
+            if self.proc is None:
+                return {"ok": False, "error": "当前没有运行"}
+            spec = module_spec(self.active_module)
+            try:
+                spec["stop_file"].write_text("stop", encoding="utf-8")
+            except OSError:
+                pass
+            self.stop_requested = True
+            self.stop_deadline = time.time() + 6
+            return {"ok": True}
+
+    def toggle_extension(self, ext_id: str, enabled: bool) -> dict:
+        return self.extensions.toggle(ext_id, enabled)
+
+    def remove_extension(self, ext_id: str) -> dict:
+        return self.extensions.remove(ext_id)
+
+    def install_extension(self, filename: str, b64_data: str) -> dict:
+        result = self.extensions.install_zip(filename, b64_data)
+        return result
+
+    def open_data_dir(self) -> dict:
+        try:
+            os.startfile(str(DATA_DIR))  # type: ignore[attr-defined]
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_announcements(self) -> dict:
+        return open_announcements_file()
+
+    def reset_announcements(self) -> dict:
+        return {"ok": False, "error": "程序内不提供恢复默认公告"}
+
+    def save_announcements_json(self, text: str) -> dict:
+        return save_announcements(text)
+
+    def upload_logo(self, filename: str, b64_data: str) -> dict:
+        return save_logo(filename, b64_data)
+
+    def reset_logo(self) -> dict:
+        return {"ok": False, "error": "程序内不提供恢复默认 Logo"}
+
+    def check_update(self) -> dict:
+        spec = module_spec(self.active_module)
+        announcements = load_announcements(spec["announcements"])
+        latest = announcements[0]["version"] if announcements else APP_VERSION
+
+        def parts(value: str) -> tuple:
+            try:
+                return tuple(int(piece) for piece in re.findall(r"\d+", value))
+            except Exception:
+                return ()
+
+        program_parts = parts(APP_VERSION)
+        log_match = re.match(r"^(\d+)\.(\d+)\.(\d+)\.(\d+)-([ZU])$", latest)
+        if log_match:
+            log_program = (int(log_match.group(1)), int(log_match.group(2)))
+            log_platform = (int(log_match.group(3)), int(log_match.group(4)))
+            has_update = log_program > tuple(program_parts[:2])
+            if has_update:
+                message = (f"发现新程序版本 v{log_program[0]}.{log_program[1]}，"
+                           f"当前 v{APP_VERSION}")
+            else:
+                message = (f"当前程序 v{APP_VERSION}；{spec['name']}日志 "
+                           f"v{log_platform[0]}.{log_platform[1]}")
+        else:
+            has_update = parts(latest) > program_parts
+            if has_update:
+                message = f"发现新版本 v{latest}，当前 v{APP_VERSION}"
+            elif latest == APP_VERSION:
+                message = f"当前已是最新版本 v{APP_VERSION}"
+            else:
+                message = f"当前 v{APP_VERSION}，公告最新 v{latest}"
+        return {
+            "ok": True,
+            "current": APP_VERSION,
+            "latest": latest,
+            "has_update": has_update,
+            "message": message,
+            "notes": announcements[0]["notes"] if announcements else [],
+        }
+
+    def quit(self) -> dict:
+        threading.Thread(target=self._shutdown, daemon=True).start()
+        return {"ok": True}
+
+    def _shutdown(self) -> None:
+        try:
+            if self.proc is not None:
+                try:
+                    module_spec(self.active_module)["stop_file"].write_text(
+                        "stop", encoding="utf-8")
+                except OSError:
+                    pass
+                time.sleep(1.0)
+                if self.proc.poll() is None:
+                    kill_tree(self.proc.pid)
+            if self.login_proc is not None and self.login_proc.poll() is None:
+                kill_tree(self.login_proc.pid)
+        finally:
+            if self.window is not None:
+                try:
+                    self.window.destroy()
+                except Exception:
+                    pass
+            os._exit(0)
+
+
+# --------------------------------------------------------------------------- #
+# 打包自检
+# --------------------------------------------------------------------------- #
+
+def run_selftest() -> int:
+    from playwright.sync_api import sync_playwright
+    import http.server
+    import socket
+    import threading as th
+
+    lines: list[str] = []
+    ok = True
+
+    def note(message: str) -> None:
+        lines.append(message)
+
+    tests_dir = resource_dir() / "tests"
+    ext_dir = BUNDLED_EXT_DIR
+    profile = DATA_DIR / "selftest-profile"
+    if profile.exists():
+        shutil.rmtree(profile, ignore_errors=True)
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    httpd = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", port), partial(Quiet, directory=str(tests_dir)))
+    httpd.daemon_threads = True
+    th.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        args = core.parse_args([
+            "--url", f"http://127.0.0.1:{port}/fixture.html",
+            "--rate", "3.65",
+            "--profile", str(profile),
+            "--extension-dir", str(ext_dir),
+            "--log-file", "",
+        ])
+        core.setup_logging(False, None)
+        with sync_playwright() as playwright:
+            context = core.launch_context(playwright, args, [ext_dir])
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(args.url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(1200)
+            configured = core.configure_extension(context, 3.65)
+            page.wait_for_timeout(1500)
+            rates = []
+            for frame in page.frames:
+                try:
+                    if frame.query_selector("video"):
+                        rates.append(frame.evaluate("document.querySelector('video').playbackRate"))
+                except Exception:
+                    pass
+            note(f"configure_extension: {configured}")
+            note(f"video playbackRate: {rates}")
+            ok = configured and bool(rates) and all(abs(float(r) - 3.65) < 0.01 for r in rates)
+            context.close()
+    except Exception as exc:
+        ok = False
+        note("EXCEPTION: " + repr(exc))
+        note(traceback.format_exc())
+    finally:
+        httpd.shutdown()
+        shutil.rmtree(profile, ignore_errors=True)
+    note("RESULT: " + ("PASS" if ok else "FAIL"))
+    try:
+        (DATA_DIR / "selftest.log").write_text("\n".join(lines), encoding="utf-8")
+    except OSError:
+        pass
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------- #
+# 启动 WebUI
+# --------------------------------------------------------------------------- #
+
+def run_gui() -> int:
+    install_kill_on_close_job()
+    try:
+        import webview
+    except Exception as exc:
+        print(f"无法启动 WebUI：{exc}")
+        return 2
+
+    api = WebApi()
+    static_root = WEBUI_DIR.resolve()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        api_ref = api
+
+        def log_message(self, *args):
+            pass
+
+        def _json(self, payload, status=200):
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _file(self, target: Path):
+            try:
+                data = target.read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
+            mime = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            if mime.startswith("text/") or mime in ("application/javascript", "application/json"):
+                mime += "; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/api/state":
+                self._json(self.api_ref.get_state())
+                return
+            if path == "/api/extension_icon":
+                query = parse_qs(urlparse(self.path).query)
+                ext_id = (query.get("id") or [""])[0]
+                icon = self.api_ref.extensions.icon_path(ext_id)
+                if icon is None:
+                    self.send_error(404)
+                    return
+                try:
+                    data = icon.read_bytes()
+                except OSError:
+                    self.send_error(404)
+                    return
+                mime = mimetypes.guess_type(icon.name)[0] or "application/octet-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/api/logo":
+                logo = current_logo_path()
+                try:
+                    data = logo.read_bytes()
+                except OSError:
+                    self.send_error(404)
+                    return
+                mime = LOGO_MIME.get(logo.suffix.lower(), "application/octet-stream")
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path in ("", "/", "/index.html"):
+                self._file(static_root / "index.html")
+                return
+            target = (static_root / path.lstrip("/")).resolve()
+            if static_root not in target.parents and target != static_root:
+                self.send_error(403)
+                return
+            if target.is_file():
+                self._file(target)
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                data = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            handlers = {
+                "/api/start": lambda: self.api_ref.start(),
+                "/api/stop": lambda: self.api_ref.stop(),
+                "/api/switch_module": lambda: self.api_ref.switch_module(
+                    str(data.get("module", ""))),
+                "/api/login": lambda: self.api_ref.login(),
+                "/api/save_umooc_account": lambda: self.api_ref.save_umooc_account(
+                    str(data.get("username", "")), str(data.get("password", ""))),
+                "/api/clear_umooc_account": lambda: self.api_ref.clear_umooc_account(),
+                "/api/save_config": lambda: self.api_ref.save_config(data),
+                "/api/save_rules": lambda: self.api_ref.save_zoom_rules(data.get("rules", [])),
+                "/api/toggle_ext": lambda: self.api_ref.toggle_extension(
+                    str(data.get("id", "")), bool(data.get("enabled", True))),
+                "/api/remove_ext": lambda: self.api_ref.remove_extension(str(data.get("id", ""))),
+                "/api/install_ext": lambda: self.api_ref.install_extension(
+                    str(data.get("filename", "extension.zip")), str(data.get("data", ""))),
+                "/api/open_data": lambda: self.api_ref.open_data_dir(),
+                "/api/open_announcements": lambda: self.api_ref.open_announcements(),
+                "/api/reset_announcements": lambda: self.api_ref.reset_announcements(),
+                "/api/save_announcements": lambda: self.api_ref.save_announcements_json(
+                    str(data.get("json", ""))),
+                "/api/upload_logo": lambda: self.api_ref.upload_logo(
+                    str(data.get("filename", "logo.png")), str(data.get("data", ""))),
+                "/api/reset_logo": lambda: self.api_ref.reset_logo(),
+                "/api/check_update": lambda: self.api_ref.check_update(),
+                "/api/quit": lambda: self.api_ref.quit(),
+            }
+            handler = handlers.get(path)
+            if handler is None:
+                self._json({"ok": False, "error": "接口不存在"}, 404)
+                return
+            try:
+                self._json(handler())
+            except Exception as exc:
+                self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+
+    window = webview.create_window(
+        f"{APP_NAME} v{APP_VERSION}",
+        url=url,
+        width=1180,
+        height=780,
+        min_size=(1000, 700),
+        background_color="#eef3fb",
+    )
+    api.window = window
+
+    def on_closed() -> None:
+        try:
+            server.shutdown()
+        except Exception:
+            pass
+        api._shutdown()
+
+    window.events.closed += on_closed
+    webview.start(gui="edgechromium",
+                  debug=bool(os.environ.get("ZJY_WEBVIEW_DEBUG")),
+                  private_mode=False,
+                  storage_path=str(WEBVIEW_STORAGE_DIR))
+    return 0
+
+
+def main() -> int:
+    if "--cli" in sys.argv:
+        index = sys.argv.index("--cli")
+        return core.main(sys.argv[index + 1:])
+    if "--login" in sys.argv:
+        index = sys.argv.index("--login")
+        return run_login_helper(sys.argv[index + 1:])
+    if "--selftest" in sys.argv:
+        return run_selftest()
+    return run_gui()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+
+
+
+
+

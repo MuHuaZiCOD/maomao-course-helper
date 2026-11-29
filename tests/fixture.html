@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>课件学习（本地测试页）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", system-ui, sans-serif; background: #eef2f7; color: #1f2937; }
+  header { height: 48px; display: flex; align-items: center; padding: 0 18px; background: #1f4e8c; color: #fff; }
+  main { height: calc(100vh - 120px); background: #fff; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; }
+  footer { height: 72px; display: flex; align-items: center; justify-content: center; background: #fff; border-top: 1px solid #e5e7eb; }
+  .next { font-size: 15px; color: #6b7280; }
+  .next a { color: #2f6bff; text-decoration: none; font-weight: 600; }
+  .next a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<header>智慧职教 · 课件学习（测试页）</header>
+<main><iframe id="stage" title="stage"></iframe></main>
+<footer>
+  <div class="next">下一个课件：<a class="el-link el-link--primary" id="nextLink" href="#"><span class="el-link--inner" id="nextName"></span></a></div>
+</footer>
+<script>
+  const items = [
+    { type: 'video', name: '1.1 视频课件' },
+    { type: 'doc',   name: '2.1 文档课件' },
+    { type: 'doc',   name: '3.1 文档课件' },
+    { type: 'video', name: '4.1 视频课件' },
+  ];
+  let idx = 0;
+  const stage = document.getElementById('stage');
+  const nextLink = document.getElementById('nextLink');
+  const nextName = document.getElementById('nextName');
+  const footer = document.querySelector('footer');
+  const params = new URLSearchParams(location.search);
+  const lazy = params.get('lazy') === '1';
+
+  // lazy=1：模拟“下一个课件”在页面底部、需要滚动才会出现的长页面
+  const spacer = document.createElement('div');
+  spacer.style.height = '1500px';
+  spacer.style.background = '#f8fafc';
+  if (lazy) {
+    document.body.insertBefore(spacer, footer);
+    footer.style.display = 'none';
+    const reveal = () => {
+      if (window.scrollY + window.innerHeight >= document.body.scrollHeight - 350) {
+        footer.style.display = 'flex';
+      }
+    };
+    window.addEventListener('scroll', reveal, { passive: true });
+    window.__revealNext = reveal;
+  }
+
+  function render() {
+    const it = items[idx];
+    stage.src = 'stage.html?type=' + it.type + '&name=' + encodeURIComponent(it.name) + '&i=' + idx;
+    nextName.textContent = idx + 1 < items.length ? items[idx + 1].name : '无';
+    location.hash = 'cw=' + (idx + 1);
+    document.title = it.name;
+    if (lazy) {
+      footer.style.display = 'none';
+      window.scrollTo(0, 0);
+      window.setTimeout(() => window.__revealNext && window.__revealNext(), 200);
+    }
+  }
+
+  nextLink.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (idx >= items.length - 1) {
+      alert('已经是最后一个课件了');
+      return;
+    }
+    idx += 1;
+    render();
+  });
+
+  render();
+</script>
+</body>
+</html>

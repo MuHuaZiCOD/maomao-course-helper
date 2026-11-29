@@ -1,0 +1,12 @@
+.browser-profile/
+data/
+dist/
+build/
+build_v*/
+dist_v*/
+.scratch/
+docs/
+auto_next.log
+__pycache__/
+*.pyc
+tests/test-profile/

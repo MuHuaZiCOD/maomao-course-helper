@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SpeedPilot 倍速领航</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <img class="logo" src="../icons/icon48.png" alt="" />
+        <div class="titles">
+          <h1>SpeedPilot <span>倍速领航</span></h1>
+          <p id="site-line">正在读取当前页面…</p>
+        </div>
+        <button id="power" class="power" type="button" role="switch" aria-checked="true" title="启用 / 暂停">
+          <span class="knob"></span>
+        </button>
+      </header>
+
+      <section class="hero">
+        <div class="hero-head">
+          <div class="speed" id="speed">1×</div>
+          <div class="status" id="status">待命</div>
+        </div>
+
+        <input id="slider" class="slider" type="range" min="0" max="1000" step="1" value="333" aria-label="播放速度（对数刻度，1× 在约 1/3 处）" />
+        <div class="ticks" aria-hidden="true"><span>0.25×</span><span>1×</span><span>4×</span><span>16×</span></div>
+
+        <div class="int-grid" id="int-grid" role="group" aria-label="整档倍速 1–16"></div>
+        <div class="fine-row" id="fine-row" role="group" aria-label="常用细分倍速"></div>
+
+        <div class="custom-row">
+          <span>自定义</span>
+          <input id="custom-speed" type="number" min="0.1" max="16" step="0.05" value="1" aria-label="自定义倍速（1–16）" />
+          <span class="unit">×</span>
+          <button id="custom-apply" type="button">应用</button>
+        </div>
+
+        <div class="quick">
+          <button type="button" data-bump="-1">− 0.25</button>
+          <button type="button" data-bump="1">+ 0.25</button>
+          <button type="button" id="reset">恢复 1×</button>
+          <button type="button" id="pip">画中画</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>画面 <button id="fx-reset" class="link" type="button">重置</button></h2>
+        <div class="fx" id="fx"></div>
+        <div class="fx-presets">
+          <button type="button" data-fx="standard">标准</button>
+          <button type="button" data-fx="bright">明亮</button>
+          <button type="button" data-fx="night">夜间</button>
+          <button type="button" data-fx="mono">黑白</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>声音</h2>
+        <div class="slider-row">
+          <span>音量</span>
+          <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="音量" />
+          <b id="volume-val">100%</b>
+        </div>
+        <label class="row">
+          <span>变速时保持音调（关掉会像磁带一样变调）</span>
+          <input type="checkbox" id="pitch" />
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>网站规则 <button id="rule-add-btn" class="link" type="button">+ 添加</button></h2>
+        <ul id="rules" class="rules"></ul>
+        <form id="rule-form" class="rule-form" hidden>
+          <input id="rule-pattern" type="text" placeholder="URL 包含或正则，如 youtube.com" />
+          <span class="rule-speed">
+            <input id="rule-speed" type="number" min="0.1" max="16" step="0.05" value="2" />
+            <button type="submit">保存</button>
+          </span>
+        </form>
+        <p class="note">进入匹配的页面自动套用该速度，优先于「按网站记忆」。</p>
+      </section>
+
+      <section class="card">
+        <h2>偏好</h2>
+        <label class="row">
+          <span>记住本网站的速度</span>
+          <input type="checkbox" id="remember" />
+        </label>
+        <label class="row">
+          <span>强制保持（网站改回时自动纠正）</span>
+          <input type="checkbox" id="lock" />
+        </label>
+        <label class="row" title="站点脚本读到的始终是 1×，察觉不到也纠正不了你的倍速">
+          <span>隐身模式（站点只看到 1×）</span>
+          <input type="checkbox" id="ghost" />
+        </label>
+        <label class="row">
+          <span>改速度时显示圆环指示器</span>
+          <input type="checkbox" id="indicator" />
+        </label>
+      </section>
+
+      <footer class="foot">
+        <div><kbd>Alt</kbd>+<kbd>↑</kbd> 加速 · <kbd>Alt</kbd>+<kbd>↓</kbd> 减速 · <kbd>Alt</kbd>+<kbd>0</kbd> 复位 · <kbd>Alt</kbd>+<kbd>9</kbd> 2× · <kbd>Alt</kbd>+<kbd>M</kbd> 静音 · <kbd>Alt</kbd>+<kbd>P</kbd> 画中画</div>
+        <div class="ver">v<span id="ver">2.0.0</span> · 纯本地运行，不联网</div>
+      </footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
