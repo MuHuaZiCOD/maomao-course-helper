@@ -37,10 +37,11 @@ from urllib.parse import parse_qs, quote, urlparse
 import zjy_auto_next as core
 
 APP_NAME = "猫猫网课助手"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 GITHUB_OWNER = "MuHuaZiCOD"
 GITHUB_REPO = "maomao-course-helper"
 GITHUB_LATEST_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"
 START_URL = "https://zjy2.icve.com.cn/study/v2/index"
 SSO_URL = core.SSO_URL
@@ -1666,15 +1667,61 @@ def _release_info(tag: str, html_url: str) -> dict:
     }
 
 
+def _github_release_via_api() -> Optional[dict]:
+    curl = shutil.which("curl")
+    if not curl:
+        return None
+    try:
+        result = subprocess.run(
+            [curl, "-sS", "--ssl-no-revoke", "-L", "--retry", "2", "--retry-delay", "1",
+             "--max-time", "15",
+             "--header", "Accept: application/vnd.github+json",
+             "--header", f"User-Agent: MaoMaoHelper/{APP_VERSION}",
+             GITHUB_API_LATEST],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        if result.returncode != 0:
+            return None
+        data = json.loads(result.stdout)
+        tag = str(data.get("tag_name") or "")
+        if not tag:
+            return None
+        latest = tag.lstrip("vV")
+        asset = None
+        for item in data.get("assets") or []:
+            name = str(item.get("name") or "")
+            if name.startswith("MaoMaoHelper-") and name.endswith(".zip"):
+                asset = item
+                break
+        asset_name = (str(asset.get("name")) if asset
+                      else f"MaoMaoHelper-v{latest}-win64.zip")
+        asset_url = (str(asset.get("browser_download_url")) if asset
+                     else f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/"
+                          f"{tag}/{asset_name}")
+        return {
+            "tag": tag,
+            "latest": latest,
+            "asset_name": asset_name,
+            "asset_url": asset_url,
+            "html_url": str(data.get("html_url") or
+                            f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/tag/{tag}"),
+        }
+    except Exception:
+        return None
+
+
 def github_latest_release() -> dict:
-    """读取 GitHub 最新 Release；优先 curl（系统 TLS/代理），urllib 回退。"""
+    """读取 GitHub 最新 Release；API/重定向优先（curl），urllib 最后回退。"""
+    api_info = _github_release_via_api()
+    if api_info:
+        return api_info
     curl = shutil.which("curl")
     if curl:
         try:
             result = subprocess.run(
                 [curl, "-sS", "-L", "-o", os.devnull, "-w", "%{url_effective}",
-                 "--ssl-no-revoke", "--max-time", "15", GITHUB_LATEST_URL],
-                capture_output=True, text=True, timeout=20)
+                 "--ssl-no-revoke", "--retry", "2", "--retry-delay", "1",
+                 "--max-time", "15", GITHUB_LATEST_URL],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             if result.returncode == 0:
                 final_url = result.stdout.strip()
                 match = re.search(r"/releases/tag/([^/?#]+)", final_url)
@@ -1709,7 +1756,7 @@ def _download_asset(asset_url: str, zip_path: Path) -> None:
                 [curl, "-sS", "-L", "--fail", "--retry", "2", "--ssl-no-revoke",
                  "--connect-timeout", "15", "--max-time", "300",
                  "-o", str(zip_path), asset_url],
-                capture_output=True, text=True, timeout=320)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=320)
             if result.returncode == 0 and zip_path.is_file() and zip_path.stat().st_size > 1024:
                 return
             curl_error = (result.stderr or "").strip() or f"curl exit {result.returncode}"

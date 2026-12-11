@@ -916,10 +916,10 @@
         return;
       }
       app.state = state;
-      $("version").textContent = state.version || "2.3.0";
-      $("settingsVersion").textContent = `v${state.version || "2.3.0"}`;
-      $("aboutVersion").textContent = `v${state.version || "2.3.0"}`;
-      $("aboutProgramVersion").textContent = state.version || "2.3.0";
+      $("version").textContent = state.version || "2.3.1";
+      $("settingsVersion").textContent = `v${state.version || "2.3.1"}`;
+      $("aboutVersion").textContent = `v${state.version || "2.3.1"}`;
+      $("aboutProgramVersion").textContent = state.version || "2.3.1";
       if (!app.accepted) renderDisclaimer(state);
       renderModule(state);
       setStatus(state);
