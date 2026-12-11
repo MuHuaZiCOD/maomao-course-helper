@@ -1,4 +1,4 @@
-﻿猫猫网课助手 v2.2.0（便携版）
+﻿猫猫网课助手 v2.3.0（便携版）
 ================================
 
 一、第一次打开
@@ -88,7 +88,7 @@
 
 八、常见问题
 --------------
-- 免责声明只在第一次打开时出现；同意后后续直接进入。
+- 免责声明只在第一次打开时出现，状态保存在 data/disclaimer.json；删除该文件后会再次显示。
 - 启动按钮灰色：智慧职教先完成 SSO 登录；优学院先保存账号密码。
 - Logo 不显示：确认 _internal\webui\assets\logo.* 路径、格式、大小。
 - 公告不刷新：确认当前模块的 announcements*.json 是合法 JSON。
@@ -105,20 +105,28 @@ data 文件夹保存登录状态、日志、配置、网址缩放规则、扩展
 - data/zoom_rules.json / zoom_rules_ulearning.json：缩放规则
 - data/browser-profile / browser-profile-ulearning：浏览器数据
 - data/ulearning_credentials.json：优学院账号密码（Base64 编码）
+- data/disclaimer.json：免责声明的同意状态
 Logo 和公告在程序文件里：
 - _internal\webui\assets\logo.*：Logo
 - _internal\webui\announcements.json：智慧职教公告
 - _internal\webui\announcements_ulearning.json：优学院公告
-- 主题/深色模式/Dock 设置：%LOCALAPPDATA%\MaoMaoHelper\webview
+- WebView 数据：%LOCALAPPDATA%\MaoMaoHelper\webview
 整个文件夹可以拷到别的电脑。
 
 十、注意
 ----------
 - 需要 Windows 10/11、Edge 或 Chrome、WebView2 Runtime。
 - 不需要安装 Python。
-- 图标使用 Morphicons / Lucide 线性图标；动效参考 ReactBits。
+- 图标使用 Lucide 线性图标；界面为原生 WebUI。
 - 不会代做作业、测验、视频弹题。
 - 仅供个人学习使用，请遵守学校课程要求。
+
+十一、检查更新
+--------------
+1. 打开底部 Dock「更新公告」，点「检查更新」；程序启动后也会自动检查一次。
+2. 发现新版本后点「下载并安装」，程序会从 GitHub 下载并自动重启。
+3. 更新只替换程序文件，data 目录（登录状态、配置、扩展）保留。
+4. 源码运行模式不支持自动更新，请使用发布包。
 
 
 

@@ -1,6 +1,6 @@
-# 猫猫网课助手 v2.2.0
+# 猫猫网课助手 v2.3.0
 
-Windows 10 / 11 免安装便携版。
+Windows 10 / 11 免安装便携版。用本机 Edge 接管浏览器，自动处理智慧职教 / 优学院的课件学习。
 
 下载：[GitHub Releases](https://github.com/MuHuaZiCOD/maomao-course-helper/releases/latest)
 
@@ -8,7 +8,7 @@ Windows 10 / 11 免安装便携版。
 
 ## 一、如何使用
 
-1. 下载 `MaoMaoHelper-v2.2.0-win64.zip`。
+1. 下载 `MaoMaoHelper-v2.3.0-win64.zip`。
 2. 解压到任意目录，建议路径不含中文和空格。
 3. 双击 `猫猫网课助手.exe`。
 4. 第一次启动会弹出「软件公告 / 免责声明」：
@@ -20,6 +20,13 @@ Windows 10 / 11 免安装便携版。
 6. 回到「概览」，点「启动浏览器」。
 7. 在打开的浏览器里选择课程 / 章节 / 课件，程序会自动接管。
 8. 需要停止时，点「停止」或关闭程序窗口。
+
+### 窗口操作
+
+- 拖动顶部标题栏移动窗口；
+- 右上角按钮依次为最小化、最大化 / 还原、关闭；
+- 双击标题栏可最大化或还原；
+- 关闭窗口会同时结束自动化任务。
 
 ### 智慧职教
 
@@ -61,7 +68,19 @@ Windows 10 / 11 免安装便携版。
 
 ---
 
-## 三、常见问题
+## 三、检查更新
+
+程序启动后会自动检查一次 GitHub 最新版本，也可以在「更新公告」页点「检查更新」。
+
+- 发现新版本后点「下载并安装」，程序会下载对应发布包、替换程序文件并自动重启；
+- 更新只替换程序文件，data/ 目录（登录状态、配置、扩展）保留；
+- 自动更新仅支持打包版，源码运行会提示使用发布包；
+- 下载失败时，可到 Releases 手动下载并覆盖解压；
+- 更新日志：%TEMP%/maomao-update.log。
+
+---
+
+## 四、常见问题
 
 **启动按钮是灰色的？**
 
@@ -77,9 +96,9 @@ Windows 10 / 11 免安装便携版。
 
 安装 Microsoft Edge WebView2 Runtime。
 
-**免责声明每次都出现？**
+**免责声明每次启动都出现？**
 
-正常只出现一次；如仍重复，可能是程序目录被替换或 WebView 数据被清理。
+正常只在首次进入显示；同意状态保存在 `data/disclaimer.json`。删除该文件后会重新显示；如果仍重复，确认 `data` 目录可写。
 
 **优学院账号要重新输入？**
 
@@ -105,9 +124,65 @@ Windows 10 / 11 免安装便携版。
 
 只保存在本机 `data/` 目录；不上传服务器。
 
+**检查更新失败？**
+
+确认能访问 GitHub；也可以直接到 Releases 手动下载。自动更新只支持发布包，源码运行不支持。
+
+**更新会删除账号和设置吗？**
+
+不会。更新只替换程序文件，`data/` 目录保留。
+
 ---
 
-## 四、免责声明
+## 五、开发与构建
+
+### 从源码运行
+
+```powershell
+python -m pip install -r requirements.txt
+python gui_app.py
+```
+
+### 版本号
+
+以 `gui_app.py` 的 `APP_VERSION` 为唯一来源，同步 WebUI、README 和使用说明：
+
+```powershell
+python sync_version.py            # 校验
+python sync_version.py --set 2.3.1
+python sync_version.py --write
+```
+
+### 打包
+
+```powershell
+./build_portable.ps1              # 输出 dist/MaoMaoHelper-v<版本>-win64.zip
+./build_portable.ps1 -CheckOnly   # 只检查 Python 与版本一致性
+./build_portable.ps1 -NoZip       # 只生成解包目录
+```
+
+### 测试
+
+```powershell
+python tests/test_fixture.py
+```
+
+### 项目结构
+
+```text
+gui_app.py              WebUI 后端与更新逻辑
+zjy_auto_next.py        Playwright 自动化核心
+webui/                  前端页面与资源
+extensions/             内置 SpeedPilot 扩展
+tests/                  本地离线回归
+sync_version.py         版本号同步 / 校验
+build_portable.ps1      PyInstaller 打包脚本
+requirements*.txt       Python 依赖
+```
+
+---
+
+## 六、免责声明
 
 完整内容见程序启动公告和 `webui/disclaimer.txt`。
 

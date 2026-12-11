@@ -25,6 +25,8 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.request
+import webbrowser
 import zipfile
 from collections import deque
 from functools import partial
@@ -35,7 +37,11 @@ from urllib.parse import parse_qs, quote, urlparse
 import zjy_auto_next as core
 
 APP_NAME = "猫猫网课助手"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
+GITHUB_OWNER = "MuHuaZiCOD"
+GITHUB_REPO = "maomao-course-helper"
+GITHUB_LATEST_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"
 START_URL = "https://zjy2.icve.com.cn/study/v2/index"
 SSO_URL = core.SSO_URL
 COURSE_INDEX_URL = core.COURSE_INDEX_URL
@@ -175,7 +181,9 @@ ULEARNING_ZOOM_RULES_FILE = DATA_DIR / "zoom_rules_ulearning.json"
 ULEARNING_CREDENTIALS_FILE = DATA_DIR / "ulearning_credentials.json"
 EXTENSIONS_DIR = DATA_DIR / "extensions"
 EXTENSIONS_STATE = DATA_DIR / "extensions.json"
+DISCLAIMER_STATE_FILE = DATA_DIR / "disclaimer.json"
 WEBUI_DIR = resource_dir() / "webui"
+APP_ICON = WEBUI_DIR / "assets" / "app.ico"
 
 
 def external_webview_dir() -> Path:
@@ -241,7 +249,8 @@ def install_kill_on_close_job() -> bool:
         if not handle:
             return False
         info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-        info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+        # KILL_ON_JOB_CLOSE + BREAKAWAY_OK：自动更新器需要脱离 Job 存活
+        info.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800
         if not kernel32.SetInformationJobObject(
             handle, 9, ctypes.byref(info), ctypes.sizeof(info)
         ):
@@ -928,6 +937,7 @@ class ExtensionStore:
 class WebApi:
     def __init__(self) -> None:
         self.window = None
+        self._maximized = False
         self.proc: Optional[subprocess.Popen] = None
         self.login_proc: Optional[subprocess.Popen] = None
         self.stop_requested = False
@@ -1374,48 +1384,151 @@ class WebApi:
         return {"ok": False, "error": "程序内不提供恢复默认 Logo"}
 
     def check_update(self) -> dict:
-        spec = module_spec(self.active_module)
-        announcements = load_announcements(spec["announcements"])
-        latest = announcements[0]["version"] if announcements else APP_VERSION
-
-        def parts(value: str) -> tuple:
-            try:
-                return tuple(int(piece) for piece in re.findall(r"\d+", value))
-            except Exception:
-                return ()
-
-        program_parts = parts(APP_VERSION)
-        log_match = re.match(r"^(\d+)\.(\d+)\.(\d+)\.(\d+)-([ZU])$", latest)
-        if log_match:
-            log_program = (int(log_match.group(1)), int(log_match.group(2)))
-            log_platform = (int(log_match.group(3)), int(log_match.group(4)))
-            has_update = log_program > tuple(program_parts[:2])
-            if has_update:
-                message = (f"发现新程序版本 v{log_program[0]}.{log_program[1]}，"
-                           f"当前 v{APP_VERSION}")
-            else:
-                message = (f"当前程序 v{APP_VERSION}；{spec['name']}日志 "
-                           f"v{log_platform[0]}.{log_platform[1]}")
+        try:
+            release = github_latest_release()
+        except Exception as exc:
+            return {"ok": False, "fallback": True,
+                    "error": f"检查更新失败：{type(exc).__name__}: {exc}"}
+        latest = str(release.get("latest") or "")
+        if not latest:
+            return {"ok": False, "fallback": True, "error": "GitHub 上没有可用的版本"}
+        has_update = version_tuple(latest) > version_tuple(APP_VERSION)
+        if has_update:
+            message = f"发现新版本 v{latest}，当前 v{APP_VERSION}"
+        elif version_tuple(latest) == version_tuple(APP_VERSION):
+            message = f"当前已是最新版本 v{APP_VERSION}"
         else:
-            has_update = parts(latest) > program_parts
-            if has_update:
-                message = f"发现新版本 v{latest}，当前 v{APP_VERSION}"
-            elif latest == APP_VERSION:
-                message = f"当前已是最新版本 v{APP_VERSION}"
-            else:
-                message = f"当前 v{APP_VERSION}，公告最新 v{latest}"
+            message = f"当前 v{APP_VERSION}，GitHub 最新 v{latest}"
         return {
             "ok": True,
             "current": APP_VERSION,
             "latest": latest,
             "has_update": has_update,
             "message": message,
-            "notes": announcements[0]["notes"] if announcements else [],
+            "html_url": release.get("html_url") or GITHUB_RELEASES_URL,
+            "asset_url": release.get("asset_url") or "",
+            "asset_name": release.get("asset_name") or "",
+            "frozen": bool(getattr(sys, "frozen", False)),
         }
+
+    def install_update(self) -> dict:
+        if not getattr(sys, "frozen", False):
+            return {"ok": False, "fallback": False,
+                    "error": "源码运行模式不支持自动更新，请使用发布包"}
+        try:
+            release = github_latest_release()
+        except Exception as exc:
+            return {"ok": False, "fallback": True,
+                    "error": f"检查更新失败：{type(exc).__name__}: {exc}"}
+        latest = str(release.get("latest") or "")
+        if version_tuple(latest) <= version_tuple(APP_VERSION):
+            return {"ok": False, "fallback": False, "error": "当前已是最新版本"}
+        asset_url = str(release.get("asset_url") or "")
+        parsed = urlparse(asset_url)
+        if parsed.scheme != "https" or parsed.hostname != "github.com":
+            return {"ok": False, "fallback": True, "error": "更新地址不是 GitHub"}
+        temp_root = Path(tempfile.mkdtemp(prefix="maomao-update-"))
+        zip_path = temp_root / "update.zip"
+        updater_path = Path(tempfile.gettempdir()) / f"maomao-updater-{os.getpid()}.ps1"
+        try:
+            _download_asset(asset_url, zip_path)
+            extract_root = temp_root / "app"
+            extract_root.mkdir()
+            root_resolved = extract_root.resolve()
+            with zipfile.ZipFile(zip_path) as archive:
+                for member in archive.infolist():
+                    if member.is_dir():
+                        continue
+                    destination = (extract_root / member.filename).resolve()
+                    if destination != root_resolved and root_resolved not in destination.parents:
+                        raise ValueError("更新包路径异常")
+                archive.extractall(extract_root)
+            candidates = list(extract_root.rglob(f"{APP_NAME}.exe"))
+            if not candidates:
+                raise ValueError("更新包里没有找到程序")
+            source_dir = candidates[0].parent
+            target_dir = app_dir()
+            exe_path = Path(sys.executable).resolve()
+            updater_path.write_text(UPDATER_SCRIPT, encoding="utf-8-sig")
+            flags = CREATE_NO_WINDOW | 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
+            subprocess.Popen([
+                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-WindowStyle", "Hidden", "-File", str(updater_path),
+                "-WaitPid", str(os.getpid()),
+                "-Source", str(source_dir),
+                "-Target", str(target_dir),
+                "-Exe", str(exe_path),
+                "-Cleanup", str(temp_root),
+            ], creationflags=flags)
+        except Exception as exc:
+            shutil.rmtree(temp_root, ignore_errors=True)
+            try:
+                updater_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {"ok": False, "fallback": True,
+                    "error": f"更新失败：{type(exc).__name__}: {exc}"}
+        return {"ok": True, "message": "更新已下载，程序即将重启安装",
+                "latest": latest, "asset_name": release.get("asset_name") or ""}
+
+    def open_github(self) -> dict:
+        try:
+            webbrowser.open(GITHUB_RELEASES_URL)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True}
 
     def quit(self) -> dict:
         threading.Thread(target=self._shutdown, daemon=True).start()
         return {"ok": True}
+
+    # ---- 免责声明（只认程序数据目录，避免随机端口导致每次重看）----
+    def get_disclaimer(self) -> dict:
+        raw = read_json(DISCLAIMER_STATE_FILE, {})
+        accepted = bool(isinstance(raw, dict) and raw.get("accepted"))
+        return {"ok": True, "accepted": accepted}
+
+    def accept_disclaimer(self) -> dict:
+        try:
+            write_json_atomic(DISCLAIMER_STATE_FILE, {
+                "accepted": True,
+                "version": APP_VERSION,
+                "accepted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True}
+
+    # ---- 无边框窗口控制 ----
+    def window_minimize(self) -> dict:
+        try:
+            if self.window is not None:
+                self.window.minimize()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    def window_toggle_maximize(self) -> dict:
+        try:
+            if self.window is None:
+                return {"ok": False, "error": "窗口尚未就绪"}
+            self._maximized = not self._maximized
+            if self._maximized:
+                self.window.maximize()
+            else:
+                self.window.restore()
+            return {"ok": True, "maximized": self._maximized}
+        except Exception as exc:
+            self._maximized = not self._maximized
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    def window_close(self) -> dict:
+        try:
+            if self.window is not None:
+                self.window.destroy()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     def _shutdown(self) -> None:
         try:
@@ -1454,6 +1567,23 @@ def run_selftest() -> int:
 
     def note(message: str) -> None:
         lines.append(message)
+
+    # 打包后 WebUI 必须与 APP_VERSION 同步，避免旧版静态页被打进新包
+    webui_dir = resource_dir() / "webui"
+    stale: list[str] = []
+    for name in ("index.html", "app.js"):
+        try:
+            text = (webui_dir / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            stale.append(f"{name} 缺失")
+            continue
+        if APP_VERSION not in text:
+            stale.append(f"{name} 未同步")
+    if stale:
+        ok = False
+        note("版本号检查: FAIL (" + "、".join(stale) + ")")
+    else:
+        note(f"版本号检查: PASS ({APP_VERSION})")
 
     tests_dir = resource_dir() / "tests"
     ext_dir = BUNDLED_EXT_DIR
@@ -1498,7 +1628,7 @@ def run_selftest() -> int:
                     pass
             note(f"configure_extension: {configured}")
             note(f"video playbackRate: {rates}")
-            ok = configured and bool(rates) and all(abs(float(r) - 3.65) < 0.01 for r in rates)
+            ok = ok and configured and bool(rates) and all(abs(float(r) - 3.65) < 0.01 for r in rates)
             context.close()
     except Exception as exc:
         ok = False
@@ -1518,6 +1648,225 @@ def run_selftest() -> int:
 # --------------------------------------------------------------------------- #
 # 启动 WebUI
 # --------------------------------------------------------------------------- #
+
+def version_tuple(value: str) -> tuple[int, ...]:
+    return tuple(int(piece) for piece in re.findall(r"\d+", str(value))[:4]) or (0,)
+
+
+def _release_info(tag: str, html_url: str) -> dict:
+    latest = tag.lstrip("vV")
+    asset_name = f"MaoMaoHelper-v{latest}-win64.zip"
+    return {
+        "tag": tag,
+        "latest": latest,
+        "asset_name": asset_name,
+        "asset_url": (f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/"
+                      f"{tag}/{asset_name}"),
+        "html_url": html_url,
+    }
+
+
+def github_latest_release() -> dict:
+    """读取 GitHub 最新 Release；优先 curl（系统 TLS/代理），urllib 回退。"""
+    curl = shutil.which("curl")
+    if curl:
+        try:
+            result = subprocess.run(
+                [curl, "-sS", "-L", "-o", os.devnull, "-w", "%{url_effective}",
+                 "--ssl-no-revoke", "--max-time", "15", GITHUB_LATEST_URL],
+                capture_output=True, text=True, timeout=20)
+            if result.returncode == 0:
+                final_url = result.stdout.strip()
+                match = re.search(r"/releases/tag/([^/?#]+)", final_url)
+                if match:
+                    return _release_info(match.group(1), final_url)
+        except Exception:
+            pass
+    request = urllib.request.Request(
+        GITHUB_LATEST_URL,
+        headers={"User-Agent": f"MaoMaoHelper/{APP_VERSION}"},
+    )
+    with urllib.request.urlopen(request, timeout=12) as response:
+        final_url = response.geturl()
+        body = b""
+        if "/releases/tag/" not in final_url:
+            body = response.read(400_000)
+    match = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not match and body:
+        match = re.search(r"/releases/tag/([^\"'?#/]+)",
+                          body.decode("utf-8", "replace"))
+    if not match:
+        raise ValueError("无法解析 GitHub 最新版本")
+    return _release_info(match.group(1), final_url)
+
+
+def _download_asset(asset_url: str, zip_path: Path) -> None:
+    curl = shutil.which("curl")
+    curl_error = ""
+    if curl:
+        try:
+            result = subprocess.run(
+                [curl, "-sS", "-L", "--fail", "--retry", "2", "--ssl-no-revoke",
+                 "--connect-timeout", "15", "--max-time", "300",
+                 "-o", str(zip_path), asset_url],
+                capture_output=True, text=True, timeout=320)
+            if result.returncode == 0 and zip_path.is_file() and zip_path.stat().st_size > 1024:
+                return
+            curl_error = (result.stderr or "").strip() or f"curl exit {result.returncode}"
+        except Exception as exc:
+            curl_error = str(exc)
+        try:
+            zip_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    request = urllib.request.Request(
+        asset_url, headers={"User-Agent": f"MaoMaoHelper/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response, \
+                zip_path.open("wb") as target:
+            shutil.copyfileobj(response, target)
+    except Exception as exc:
+        if curl_error:
+            raise RuntimeError(f"curl: {curl_error}; urllib: {exc}") from exc
+        raise
+
+
+UPDATER_SCRIPT = r"""
+param(
+    [int]$WaitPid,
+    [string]$Source,
+    [string]$Target,
+    [string]$Exe,
+    [string]$Cleanup
+)
+$ErrorActionPreference = "Continue"
+$log = Join-Path $env:TEMP "maomao-update.log"
+function Write-Log([string]$text) {
+    try {
+        $line = "[{0}] {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $text
+        Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+    } catch {}
+}
+Write-Log "start wait=$WaitPid"
+try { Wait-Process -Id $WaitPid -Timeout 90 -ErrorAction SilentlyContinue } catch {}
+Start-Sleep -Milliseconds 900
+try {
+    Copy-Item -Path (Join-Path $Source "*") -Destination $Target -Recurse -Force -ErrorAction Stop
+    Write-Log "copy ok"
+} catch {
+    Write-Log ("copy failed: " + $_.Exception.Message)
+}
+try {
+    Start-Process -FilePath $Exe -WorkingDirectory $Target
+    Write-Log "started"
+} catch {
+    Write-Log ("start failed: " + $_.Exception.Message)
+}
+try { Remove-Item -LiteralPath $Cleanup -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch {}
+"""
+
+
+def _fit_maximized_bounds(window) -> None:
+    try:
+        import System.Windows.Forms as WinForms
+
+        form = window.native
+        form.MaximizedBounds = WinForms.Screen.FromControl(form).WorkingArea
+    except Exception:
+        pass
+
+
+def _install_border_hit_test(window) -> None:
+    """无边框窗口没有原生缩放边框，这里补 6px 边缘命中区。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return
+    try:
+        handle = int(window.native.Handle)
+    except Exception:
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        wndproc_type = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t,
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        )
+        user32.GetWindowLongPtrW.restype = ctypes.c_void_p
+        user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+        user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        user32.CallWindowProcW.restype = ctypes.c_ssize_t
+        user32.CallWindowProcW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+
+        GWL_WNDPROC = -4
+        old_proc = user32.GetWindowLongPtrW(wintypes.HWND(handle), GWL_WNDPROC)
+        if not old_proc:
+            return
+
+        def wndproc(hwnd, msg, wparam, lparam):
+            if msg == 0x0084:  # WM_NCHITTEST
+                x = ctypes.c_short(lparam & 0xFFFF).value
+                y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                point = wintypes.POINT(x, y)
+                user32.ScreenToClient(hwnd, ctypes.byref(point))
+                rect = wintypes.RECT()
+                user32.GetClientRect(hwnd, ctypes.byref(rect))
+                border = 6
+                left = point.x < border
+                right = point.x >= rect.right - border
+                top = point.y < border
+                bottom = point.y >= rect.bottom - border
+                if top and left:
+                    return 13  # HTTOPLEFT
+                if top and right:
+                    return 14  # HTTOPRIGHT
+                if bottom and left:
+                    return 16  # HTBOTTOMLEFT
+                if bottom and right:
+                    return 17  # HTBOTTOMRIGHT
+                if left:
+                    return 10  # HTLEFT
+                if right:
+                    return 11  # HTRIGHT
+                if top:
+                    return 12  # HTTOP
+                if bottom:
+                    return 15  # HTBOTTOM
+            return user32.CallWindowProcW(old_proc, hwnd, msg, wparam, lparam)
+
+        callback = wndproc_type(wndproc)
+        user32.SetWindowLongPtrW(
+            wintypes.HWND(handle),
+            GWL_WNDPROC,
+            ctypes.cast(callback, ctypes.c_void_p),
+        )
+        window._border_wndproc = callback
+        window._old_wndproc = old_proc
+    except Exception:
+        pass
+
+
+def _install_window_chrome(window) -> None:
+    _fit_maximized_bounds(window)
+    if os.environ.get("MAOMAO_NO_HITTEST") != "1":
+        _install_border_hit_test(window)
+
 
 def run_gui() -> int:
     install_kill_on_close_job()
@@ -1565,6 +1914,9 @@ def run_gui() -> int:
             path = urlparse(self.path).path
             if path == "/api/state":
                 self._json(self.api_ref.get_state())
+                return
+            if path == "/api/disclaimer":
+                self._json(self.api_ref.get_disclaimer())
                 return
             if path == "/api/extension_icon":
                 query = parse_qs(urlparse(self.path).query)
@@ -1648,6 +2000,12 @@ def run_gui() -> int:
                     str(data.get("filename", "logo.png")), str(data.get("data", ""))),
                 "/api/reset_logo": lambda: self.api_ref.reset_logo(),
                 "/api/check_update": lambda: self.api_ref.check_update(),
+                "/api/install_update": lambda: self.api_ref.install_update(),
+                "/api/open_github": lambda: self.api_ref.open_github(),
+                "/api/accept_disclaimer": lambda: self.api_ref.accept_disclaimer(),
+                "/api/window/minimize": lambda: self.api_ref.window_minimize(),
+                "/api/window/maximize": lambda: self.api_ref.window_toggle_maximize(),
+                "/api/window/close": lambda: self.api_ref.window_close(),
                 "/api/quit": lambda: self.api_ref.quit(),
             }
             handler = handlers.get(path)
@@ -1670,9 +2028,13 @@ def run_gui() -> int:
         width=1180,
         height=780,
         min_size=(1000, 700),
-        background_color="#eef3fb",
+        background_color="#f4f5f7",
+        frameless=True,
+        easy_drag=False,
+        shadow=True,
     )
     api.window = window
+    window.events.shown += lambda *_: _install_window_chrome(window)
 
     def on_closed() -> None:
         try:
@@ -1685,7 +2047,8 @@ def run_gui() -> int:
     webview.start(gui="edgechromium",
                   debug=bool(os.environ.get("ZJY_WEBVIEW_DEBUG")),
                   private_mode=False,
-                  storage_path=str(WEBVIEW_STORAGE_DIR))
+                  storage_path=str(WEBVIEW_STORAGE_DIR),
+                  icon=str(APP_ICON) if APP_ICON.exists() else None)
     return 0
 
 

@@ -14,17 +14,17 @@
   const TITLES = {
     dashboard: ["概览", "登录后启动浏览器，脚本会自动接管课件学习。"],
     account: ["账号", "账号按模块独立保存；优学院使用账号密码自动登录。"],
-    theme: ["主题", "调整深色模式、毛玻璃透明度和磨砂度。"],
+    theme: ["主题", "调整深色模式与界面质感。"],
     zoom: ["网址缩放", "按网址包含文字匹配对应的浏览器缩放。"],
     extensions: ["扩展", "安装、启用或移除浏览器扩展。"],
-    updates: ["更新公告", "当前模块的更新日志，独立保存。"],
+    updates: ["更新公告", "查看更新日志，并从 GitHub 检查新版本。"],
   };
   const THEME_KEY = "maomao.theme";
   const MODE_KEY = "maomao.mode";
   const MATERIAL_KEY = "maomao.material";
   const FONT_KEY = "maomao.font";
   const FONT_PRESETS = {
-    yahei: '"Microsoft YaHei", "微软雅黑", sans-serif',
+    yahei: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "微软雅黑", sans-serif',
     shige: '"MaoMaoShiGe", "Microsoft YaHei", sans-serif',
     song: '"SimSun", "Songti SC", "Noto Serif CJK SC", serif',
     kai: '"KaiTi", "楷体", serif',
@@ -33,7 +33,7 @@
   };
   const FONT_LABELS = { yahei: "微软雅黑", shige: "诗歌明信片", song: "宋体", kai: "楷体", hei: "黑体", deng: "等线" };
   const MATERIAL_LEVELS = ["none", "verylow", "low", "medium", "high", "ultra"];
-  const MATERIAL_LABELS = { none: "无", verylow: "极低", low: "低", medium: "中", high: "高", ultra: "极致" };
+  const MATERIAL_LABELS = { none: "无", verylow: "极低", low: "低", medium: "中", high: "高", ultra: "完整" };
   const DISCLAIMER_KEY = "maomao.disclaimer.v1";
   const DISCLAIMER_SECONDS = 5;
 
@@ -53,6 +53,7 @@
     materialLevel: "ultra",
     fontId: "yahei",
     toastTimer: 0,
+    update: null,
     accepted: false,
     disclaimerLoaded: false,
     disclaimerReady: false,
@@ -74,6 +75,13 @@
     install_extension: "/api/install_ext",
     open_data_dir: "/api/open_data",
     check_update: "/api/check_update",
+    install_update: "/api/install_update",
+    open_github: "/api/open_github",
+    get_disclaimer: "/api/disclaimer",
+    accept_disclaimer: "/api/accept_disclaimer",
+    window_minimize: "/api/window/minimize",
+    window_toggle_max: "/api/window/maximize",
+    window_close: "/api/window/close",
     quit: "/api/quit",
   };
 
@@ -81,7 +89,7 @@
     const route = ROUTES[method];
     if (!route) return { ok: false, error: "未知接口" };
     let options = { method: "GET", cache: "no-store" };
-    if (method !== "get_state") {
+    if (method !== "get_state" && method !== "get_disclaimer") {
       let body = {};
       if (method === "save_zoom_rules") body = { rules: args[0] || [] };
       else if (method === "toggle_extension") body = { id: args[0], enabled: args[1] };
@@ -164,15 +172,23 @@
     startDisclaimerCountdown();
   }
 
+  function finishDisclaimerAccepted() {
+    app.accepted = true;
+    app.disclaimerLoaded = true;
+    app.disclaimerReady = true;
+    lockApplication(false);
+    $("disclaimerModal").classList.remove("show");
+    $("disclaimerModal").setAttribute("aria-hidden", "true");
+    window.setTimeout(() => checkUpdate(true), 1500);
+  }
+
   function acceptDisclaimer() {
     if (!app.disclaimerReady || !$("disclaimerCheck").checked) return;
-    app.accepted = true;
     try {
       localStorage.setItem(DISCLAIMER_KEY, "1");
     } catch (_) {}
-    $("disclaimerModal").classList.remove("show");
-    $("disclaimerModal").setAttribute("aria-hidden", "true");
-    lockApplication(false);
+    finishDisclaimerAccepted();
+    call("accept_disclaimer");
     refresh();
   }
 
@@ -183,7 +199,7 @@
     window.close();
   }
 
-  function initDisclaimer() {
+  async function initDisclaimer() {
     let accepted = false;
     try {
       accepted = localStorage.getItem(DISCLAIMER_KEY) === "1";
@@ -191,13 +207,17 @@
     $("disclaimerCheck").addEventListener("change", updateDisclaimerButton);
     $("disclaimerAgree").addEventListener("click", acceptDisclaimer);
     $("disclaimerDecline").addEventListener("click", declineDisclaimer);
+    if (!accepted) {
+      const remote = await call("get_disclaimer");
+      accepted = !!(remote && remote.ok && remote.accepted);
+      if (accepted) {
+        try {
+          localStorage.setItem(DISCLAIMER_KEY, "1");
+        } catch (_) {}
+      }
+    }
     if (accepted) {
-      app.accepted = true;
-      app.disclaimerLoaded = true;
-      app.disclaimerReady = true;
-      lockApplication(false);
-      $("disclaimerModal").classList.remove("show");
-      $("disclaimerModal").setAttribute("aria-hidden", "true");
+      finishDisclaimerAccepted();
       return;
     }
     lockApplication(true);
@@ -501,31 +521,9 @@
 
   // ---------------------------------------------------------------- 模块切换
 
-  function moveGooey(moduleId, animate = true) {
+  function moveGooey(moduleId) {
     const nav = $("gooeyNav");
-    const blob = $("gooeyBlob");
-    nav.dataset.active = moduleId;
-    blob.style.setProperty("--gooey-x", moduleId === "ulearning" ? "100%" : "0%");
-    if (!animate) return;
-    blob.classList.remove("wobble");
-    void blob.offsetWidth;
-    blob.classList.add("wobble");
-    const particles = $("gooeyParticles");
-    particles.innerHTML = "";
-    const particleCount = { none: 0, verylow: 2, low: 5, medium: 8, high: 12, ultra: 16 }[app.materialLevel] ?? 16;
-    const width = nav.clientWidth || 300;
-    const centerX = (moduleId === "ulearning" ? .75 : .25) * width;
-    for (let index = 0; index < particleCount; index += 1) {
-      const particle = document.createElement("i");
-      particle.className = "gooey-particle";
-      particle.style.setProperty("--px", `${centerX + (Math.random() - .5) * 80}px`);
-      particle.style.setProperty("--py", `${18 + Math.random() * 12}px`);
-      particle.style.setProperty("--dx", `${(Math.random() - .5) * 90}px`);
-      particle.style.setProperty("--dy", `${-8 - Math.random() * 40}px`);
-      particle.style.animationDelay = `${Math.random() * .12}s`;
-      particles.appendChild(particle);
-      window.setTimeout(() => particle.remove(), 900);
-    }
+    if (nav) nav.dataset.active = moduleId;
   }
 
   function renderModule(state) {
@@ -541,6 +539,7 @@
       button.disabled = !!state.running || !!state.login_running;
     });
     $("moduleNote").textContent = `${moduleName} · 倍速 / 网页 / 账号 / 公告独立保存`;
+    $("titlebarModule").textContent = moduleName;
     if ($("panel-updates").classList.contains("active")) {
       $("pageSub").textContent = `${moduleName} · 更新日志独立保存。`;
     }
@@ -700,7 +699,7 @@
     if (state.login_running) {
       $("loginBtn").textContent = "等待登录…";
     } else {
-      $("loginBtn").innerHTML = `<span class="btn-glow"></span>打开${moduleName}登录`;
+      $("loginBtn").textContent = `打开${moduleName}登录`;
     }
     if (state.login_error && state.login_error !== app.lastLoginError) {
       app.lastLoginError = state.login_error;
@@ -717,6 +716,7 @@
     $("statZoom").textContent = `${state.config?.default_zoom ?? 33}%`;
     $("statRate").textContent = `${Number(state.config?.rate ?? 3.65).toFixed(2)}×`;
     $("heroRate").textContent = `${Number(state.config?.rate ?? 3.65).toFixed(2)}×`;
+    $("heroZoom").textContent = `${state.config?.default_zoom ?? 33}%`;
     $("statExt").textContent = String((state.extensions || []).filter((ext) => ext.enabled).length);
     $("runStateChip").textContent = running ? "运行中" : "待命";
     $("runStateChip").classList.toggle("on", running);
@@ -785,9 +785,9 @@
         <input class="match-input" value="${escapeHtml(rule.match)}" placeholder="例如 login / spoccourseIndex / study">
         <input class="round-input zoom-input" type="number" min="10" max="200" step="5" value="${rule.zoom}">
         <div class="rule-actions">
-          <button class="icon-btn up" title="上移">↑</button>
-          <button class="icon-btn down" title="下移">↓</button>
-          <button class="icon-btn danger del" title="删除">×</button>
+          <button class="icon-btn up" title="上移" aria-label="上移"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg></button>
+          <button class="icon-btn down" title="下移" aria-label="下移"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 10 6 6 6-6"/></svg></button>
+          <button class="icon-btn danger del" title="删除" aria-label="删除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         </div>`;
       row.querySelector(".match-input").addEventListener("input", (event) => {
         app.rules[index].match = event.target.value;
@@ -839,7 +839,7 @@
           <span>v${escapeHtml(ext.version || "—")} · ${ext.bundled ? "SpeedPilot 内置扩展" : "本地安装"}</span>
         </div>
         <div class="switch ${ext.enabled ? "on" : ""}" title="启用 / 禁用"></div>
-        ${ext.bundled ? "" : '<button class="icon-btn danger ext-del" title="删除">×</button>'}`;
+        ${ext.bundled ? "" : '<button class="icon-btn danger ext-del" title="删除" aria-label="删除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>'}`;
       const iconBox = item.querySelector(".ext-icon");
       if (ext.icon_url) {
         const img = document.createElement("img");
@@ -916,10 +916,10 @@
         return;
       }
       app.state = state;
-      $("version").textContent = state.version || "2.2.0";
-      $("settingsVersion").textContent = `v${state.version || "2.2.0"}`;
-      $("aboutVersion").textContent = `v${state.version || "2.2.0"}`;
-      $("aboutProgramVersion").textContent = state.version || "2.2.0";
+      $("version").textContent = state.version || "2.3.0";
+      $("settingsVersion").textContent = `v${state.version || "2.3.0"}`;
+      $("aboutVersion").textContent = `v${state.version || "2.3.0"}`;
+      $("aboutProgramVersion").textContent = state.version || "2.3.0";
       if (!app.accepted) renderDisclaimer(state);
       renderModule(state);
       setStatus(state);
@@ -1063,10 +1063,77 @@
     reader.readAsDataURL(file);
   }
 
-  async function checkUpdate() {
+  function renderUpdate(result) {
+    const banner = $("updateBanner");
+    if (!banner) return;
+    if (!result || !result.has_update) {
+      app.update = null;
+      banner.hidden = true;
+      return;
+    }
+    app.update = result;
+    $("updateTitle").textContent = `发现新版本 v${result.latest}`;
+    $("updateDesc").textContent = result.frozen === false
+      ? "源码运行模式不支持自动更新，请使用发布包。"
+      : `当前 v${result.current}。更新包来自 GitHub Releases，安装后自动重启，data 目录会保留。`;
+    $("installUpdateBtn").disabled = result.frozen === false;
+    banner.hidden = false;
+  }
+
+  async function checkUpdate(silent = false) {
     const result = await call("check_update");
-    toast(result.message || "检查完成");
-    if (result.has_update) showPanel("updates");
+    if (!result || !result.ok) {
+      if (!silent) showGithubFallback(result?.error || "无法连接 GitHub");
+      return;
+    }
+    renderUpdate(result);
+    if (result.has_update) {
+      toast(`发现新版本 v${result.latest}，可在更新公告中安装`);
+      $("updateDot").classList.add("show");
+    } else if (!silent) {
+      toast(result.message || "当前已是最新版本");
+    }
+  }
+
+  function showGithubFallback(detail = "") {
+    $("githubDetail").textContent = detail ? `错误信息：${detail}` : "";
+    $("githubModal").classList.add("show");
+    $("githubModal").setAttribute("aria-hidden", "false");
+  }
+
+  function hideGithubFallback() {
+    $("githubModal").classList.remove("show");
+    $("githubModal").setAttribute("aria-hidden", "true");
+  }
+
+  async function openGithub() {
+    const result = await call("open_github");
+    if (!result || !result.ok) toast(result?.error || "无法打开浏览器");
+  }
+
+  async function installUpdate() {
+    if (!app.update) {
+      toast("请先检查更新");
+      return;
+    }
+    const button = $("installUpdateBtn");
+    button.disabled = true;
+    button.textContent = "正在下载…";
+    toast("正在从 GitHub 下载更新，请勿关闭程序");
+    const result = await call("install_update");
+    if (!result || !result.ok) {
+      button.disabled = false;
+      button.textContent = "下载并安装";
+      if (result && result.fallback === false) {
+        toast(result.error || "更新失败");
+      } else {
+        showGithubFallback(result?.error || "无法连接 GitHub");
+      }
+      return;
+    }
+    button.textContent = "即将重启…";
+    toast("更新已就绪，程序即将重启");
+    window.setTimeout(() => call("quit"), 1200);
   }
 
   function showAbout() {
@@ -1078,6 +1145,27 @@
   function hideAbout() {
     $("aboutModal").classList.remove("show");
     $("aboutModal").setAttribute("aria-hidden", "true");
+  }
+
+  function initWindowChrome() {
+    const min = $("winMin");
+    const max = $("winMax");
+    const close = $("winClose");
+    const drag = document.querySelector(".titlebar-drag");
+    const toggleMax = async () => {
+      const result = await call("window_toggle_max");
+      if (!result || !result.ok) return;
+      document.body.classList.toggle("is-maximized", !!result.maximized);
+      if (max) {
+        const label = result.maximized ? "还原" : "最大化";
+        max.title = label;
+        max.setAttribute("aria-label", label);
+      }
+    };
+    if (min) min.addEventListener("click", () => call("window_minimize"));
+    if (max) max.addEventListener("click", toggleMax);
+    if (close) close.addEventListener("click", () => call("window_close"));
+    if (drag) drag.addEventListener("dblclick", toggleMax);
   }
 
   function bind() {
@@ -1111,6 +1199,7 @@
       if (event.key === "Escape") {
         closeSettingsMenu();
         hideAbout();
+        hideGithubFallback();
       }
     });
     $("startBtn").addEventListener("click", start);
@@ -1132,7 +1221,13 @@
     $("resetRulesBtn").addEventListener("click", resetRules);
     $("installExtBtn").addEventListener("click", () => $("extFile").click());
     $("extFile").addEventListener("change", installExtension);
-    $("checkUpdateBtn").addEventListener("click", checkUpdate);
+    $("checkUpdateBtn").addEventListener("click", () => checkUpdate());
+    $("installUpdateBtn").addEventListener("click", installUpdate);
+    $("githubOpenBtn").addEventListener("click", openGithub);
+    $("githubCloseBtn").addEventListener("click", hideGithubFallback);
+    $("githubModal").addEventListener("click", (event) => {
+      if (event.target === $("githubModal")) hideGithubFallback();
+    });
     $("openDataBtn").addEventListener("click", async () => {
       closeSettingsMenu();
       const result = await call("open_data_dir");
@@ -1166,8 +1261,7 @@
     initModuleNav();
     initMode();
     initDisclaimer();
-    initEffects();
-    initCardSpotlight();
+    initWindowChrome();
     startPolling();
   });
 })();

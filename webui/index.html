@@ -1,7 +1,5 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
-<!-- Icons follow the Morphicons-supported Lucide 24px stroke set: https://www.morphicons.com/ -->
-<!-- Motion inspired by ReactBits (Dock / GradientText / SpotlightCard / StarBorder): https://www.reactbits.dev/get-started/index -->
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,89 +7,86 @@
   <link rel="icon" href="/api/logo">
   <link rel="stylesheet" href="app.css">
 </head>
-<body class="disclaimer-open">
-  <div class="bg">
-    <div class="glow glow-a"></div>
-    <div class="glow glow-b"></div>
-    <div class="glow glow-c"></div>
-    <div class="grain"></div>
-  </div>
-
+<body>
   <div class="app" id="app" inert>
-    <main class="main">
-      <header class="topbar">
-        <div class="topbar-brand">
-          <div class="brand-mark">
-            <img id="brandLogo" src="/api/logo" alt="猫猫网课助手">
-          </div>
+    <header class="titlebar">
+      <div class="titlebar-drag pywebview-drag-region">
+        <div class="brand">
+          <div class="brand-mark"><img id="brandLogo" src="/api/logo" alt=""></div>
           <div class="brand-copy">
             <strong>猫猫网课助手</strong>
-            <span>MaoMao · v<span id="version">2.2.0</span></span>
+            <span>MaoMao Course Helper · v<span id="version">2.3.0</span></span>
           </div>
         </div>
-        <div class="topbar-title">
-          <h2 id="pageTitle" class="rb-blur-in">概览</h2>
-          <p id="pageSub">登录后启动浏览器，脚本会自动接管课件学习。</p>
-        </div>
-        <div class="topbar-actions">
-          <div class="settings-wrap" id="settingsWrap">
-            <button class="top-action" id="settingsBtn" title="软件设置" aria-label="软件设置" aria-expanded="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.1.37.31.71.6 1 .3.27.68.42 1.1.42H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.58Z"/></svg>
-            </button>
-            <div class="settings-menu" id="settingsMenu">
-              <button class="settings-item" data-settings-panel="theme">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 0-4h-1a2 2 0 0 1 0-4h5a4 4 0 0 0 4-4c0-3-4-6-9-6Z"/><circle cx="7.5" cy="10" r=".9"/><circle cx="10" cy="6.5" r=".9"/><circle cx="15" cy="7" r=".9"/><circle cx="17.5" cy="10.5" r=".9"/></svg>
-                主题与外观
-              </button>
-              <button class="settings-item" id="openDataBtn">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M3 10h18"/></svg>
-                打开数据目录
-              </button>
-              <button class="settings-item" id="aboutBtn">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.5" r=".8"/></svg>
-                关于软件
-              </button>
-              <div class="settings-meta">猫猫网课助手 <span id="settingsVersion">v2.1.0</span></div>
-            </div>
-          </div>
-          <button class="top-action mode-toggle" id="modeToggle" title="切换深色模式" aria-label="切换深色模式">
-            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 7 7 0 1 0 20 15.5Z"/></svg>
-          </button>
-          <div class="status-pill" id="statusPill"><i class="dot"></i><span id="statusText">连接中…</span></div>
-        </div>
-      </header>
-
-      <div class="module-switch-row">
-        <div class="gooey-nav" id="gooeyNav" data-active="zjy">
-          <svg class="gooey-defs" width="0" height="0" aria-hidden="true">
-            <defs>
-              <filter id="gooeyFilter">
-                <feGaussianBlur in="SourceGraphic" stdDeviation="5" result="blur"/>
-                <feColorMatrix in="blur" mode="matrix"
-                  values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 18 -7" result="goo"/>
-                <feBlend in="SourceGraphic" in2="goo"/>
-              </filter>
-            </defs>
-          </svg>
-          <div class="gooey-shapes" aria-hidden="true">
-            <div class="gooey-blob" id="gooeyBlob"></div>
-            <div class="gooey-particles" id="gooeyParticles"></div>
-          </div>
-          <button class="module-btn active" data-module="zjy">智慧职教</button>
-          <button class="module-btn" data-module="ulearning">优学院</button>
-        </div>
-        <span class="module-note" id="moduleNote">两个模块的倍速、网页、账号和公告分别保存</span>
+        <span class="titlebar-divider" aria-hidden="true"></span>
+        <span class="titlebar-module" id="titlebarModule">智慧职教</span>
       </div>
+      <div class="titlebar-actions">
+        <div class="status-pill" id="statusPill"><i class="dot"></i><span id="statusText">连接中…</span></div>
+        <div class="settings-wrap" id="settingsWrap">
+          <button class="icon-action" id="settingsBtn" title="软件设置" aria-label="软件设置" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.1.37.31.71.6 1 .3.27.68.42 1.1.42H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.58Z"/></svg>
+          </button>
+          <div class="settings-menu" id="settingsMenu">
+            <button class="settings-item" data-settings-panel="theme">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 0-4h-1a2 2 0 0 1 0-4h5a4 4 0 0 0 4-4c0-3-4-6-9-6Z"/><circle cx="7.5" cy="10" r=".9"/><circle cx="10" cy="6.5" r=".9"/><circle cx="15" cy="7" r=".9"/><circle cx="17.5" cy="10.5" r=".9"/></svg>
+              主题与外观
+            </button>
+            <button class="settings-item" id="openDataBtn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M3 10h18"/></svg>
+              打开数据目录
+            </button>
+            <button class="settings-item" id="aboutBtn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.5" r=".8"/></svg>
+              关于软件
+            </button>
+            <div class="settings-meta">猫猫网课助手 <span id="settingsVersion">v2.3.0</span></div>
+          </div>
+        </div>
+        <button class="icon-action" id="modeToggle" title="切换深色模式" aria-label="切换深色模式">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 7 7 0 1 0 20 15.5Z"/></svg>
+        </button>
+        <div class="window-controls">
+          <button class="window-btn" id="winMin" title="最小化" aria-label="最小化">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="window-btn" id="winMax" title="最大化" aria-label="最大化">
+            <svg class="icon-max" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+            <svg class="icon-restore" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="8" width="11" height="11" rx="1.5"/><path d="M8.5 8V5.5A1.5 1.5 0 0 1 10 4h8.5A1.5 1.5 0 0 1 20 5.5V14a1.5 1.5 0 0 1-1.5 1.5H16"/></svg>
+          </button>
+          <button class="window-btn close" id="winClose" title="关闭" aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
 
+    <div class="page-head">
+      <div class="page-head-copy">
+        <h1 id="pageTitle">概览</h1>
+        <p id="pageSub">登录后启动浏览器，脚本会自动接管课件学习。</p>
+      </div>
+      <span class="page-head-meta">本地运行 · 账号与日志只保存在本机</span>
+    </div>
+
+    <div class="module-switch-row">
+      <div class="module-nav" id="gooeyNav" data-active="zjy">
+        <button class="module-btn active" data-module="zjy">智慧职教</button>
+        <button class="module-btn" data-module="ulearning">优学院</button>
+      </div>
+      <span class="module-note" id="moduleNote">两个模块的倍速、网页、账号和公告分别保存</span>
+    </div>
+
+    <main class="main">
       <section class="panel active" id="panel-dashboard">
-        <div class="hero card rb-spotlight">
+        <div class="card hero">
           <div class="hero-copy">
-            <span class="eyebrow">MAOMAO AUTOMATION</span>
-            <h3 class="rb-gradient-text">让学习流程自己走</h3>
+            <span class="eyebrow">自动学习</span>
+            <h3>课件自动下一节</h3>
             <p id="heroHint">请先到「账号」完成 SSO 登录，登录成功后即可启动浏览器。</p>
             <div class="actions">
-              <button class="btn primary" id="startBtn" disabled><span class="btn-glow"></span>启动浏览器</button>
+              <button class="btn primary" id="startBtn" disabled>启动浏览器</button>
               <button class="btn ghost" id="stopBtn" disabled>停止</button>
               <button class="btn soft" id="goLoginBtn">去登录</button>
             </div>
@@ -100,22 +95,20 @@
               <code id="startUrlCode">zjy2.icve.com.cn/study/v2/index</code>
             </div>
           </div>
-          <div class="hero-visual" aria-hidden="true">
-            <div class="ring ring-1"></div>
-            <div class="ring ring-2"></div>
-            <div class="ring ring-3"></div>
-            <div class="hero-badge" id="heroRate">3.65×</div>
+          <div class="hero-aside">
+            <div class="hero-metric"><span>视频倍速</span><strong id="heroRate">3.65×</strong></div>
+            <div class="hero-metric"><span>默认缩放</span><strong id="heroZoom">33%</strong></div>
           </div>
         </div>
 
         <div class="stats">
-          <div class="stat card rb-spotlight"><span>登录状态</span><strong id="statLogin">未登录</strong><i class="stat-line"></i></div>
-          <div class="stat card rb-spotlight"><span>默认大小</span><strong id="statZoom">33%</strong><i class="stat-line"></i></div>
-          <div class="stat card rb-spotlight"><span>视频倍速</span><strong id="statRate">3.65×</strong><i class="stat-line"></i></div>
-          <div class="stat card rb-spotlight"><span>已启用扩展</span><strong id="statExt">0</strong><i class="stat-line"></i></div>
+          <div class="stat card"><span>登录状态</span><strong id="statLogin">未登录</strong></div>
+          <div class="stat card"><span>默认大小</span><strong id="statZoom">33%</strong></div>
+          <div class="stat card"><span>视频倍速</span><strong id="statRate">3.65×</strong></div>
+          <div class="stat card"><span>已启用扩展</span><strong id="statExt">0</strong></div>
         </div>
 
-        <div class="card log-card rb-spotlight">
+        <div class="card log-card">
           <div class="card-head">
             <div><h3>运行日志</h3><p>自动化浏览器的实时输出</p></div>
             <span class="mini-chip" id="runStateChip">待命</span>
@@ -125,7 +118,7 @@
       </section>
 
       <section class="panel" id="panel-account">
-        <div class="card account rb-spotlight" id="accountCard">
+        <div class="card account" id="accountCard">
           <div class="account-top">
             <div class="avatar" id="avatar">未</div>
             <div>
@@ -140,17 +133,18 @@
             <div><span>Cookie 数量</span><strong id="loginCookies">—</strong></div>
           </div>
           <div class="actions">
-            <button class="btn primary" id="loginBtn"><span class="btn-glow"></span>打开 SSO 登录</button>
+            <button class="btn primary" id="loginBtn">打开 SSO 登录</button>
             <button class="btn ghost" id="reloginBtn">重新登录</button>
           </div>
           <p class="hint">登录成功前「启动浏览器」保持禁用；登录窗口关闭后会自动检测并保存会话。</p>
         </div>
-        <div class="card log-card rb-spotlight" id="loginLogCard">
+
+        <div class="card log-card" id="loginLogCard">
           <div class="card-head"><div><h3>登录日志</h3><p>SSO 窗口的检测过程</p></div><span class="mini-chip" id="loginChip">未登录</span></div>
           <pre class="log" id="loginLog">尚未打开登录窗口。</pre>
         </div>
 
-        <div class="card account rb-spotlight" id="umoocCard" hidden>
+        <div class="card account" id="umoocCard" hidden>
           <div class="account-top">
             <div class="avatar" id="umoocAvatar">优</div>
             <div>
@@ -164,7 +158,7 @@
             <label class="wide">密码 <input type="password" id="umoocPass" name="maomao_umooc_secret" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="已保存后可留空"></label>
           </form>
           <div class="actions">
-            <button class="btn primary" id="saveUmoocBtn"><span class="btn-glow"></span>保存账号密码</button>
+            <button class="btn primary" id="saveUmoocBtn">保存账号密码</button>
             <button class="btn ghost" id="clearUmoocBtn">清除账号</button>
           </div>
           <p class="hint" id="umoocHint">保存后即可启动浏览器：程序会打开优学院登录页并自动填写账号密码。</p>
@@ -172,34 +166,34 @@
       </section>
 
       <section class="panel" id="panel-theme">
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
-            <div><h3>外观模式</h3><p>浅色 / 深色主题，跟随你的选择保存到本机。</p></div>
+            <div><h3>外观模式</h3><p>浅色或深色主题，选择会保存在本机。</p></div>
             <span class="mini-chip">外观</span>
           </div>
           <div class="setting-row">
             <div>
               <strong>深色模式</strong>
-              <p>深色背景、深色玻璃卡片，适合夜间使用。</p>
+              <p>深色背景与深色表面，适合夜间使用。</p>
             </div>
             <button class="switch" id="darkModeSwitch" title="切换深色模式" aria-label="切换深色模式"></button>
           </div>
         </div>
 
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
-            <div><h3>毛玻璃主题</h3><p>拖动滑块实时调整卡片和 Dock 的透明感与磨砂程度。</p></div>
+            <div><h3>界面质感</h3><p>调整卡片与导航的透明度、背景模糊程度。</p></div>
             <span class="mini-chip">实时预览</span>
           </div>
           <div class="theme-row">
-            <label for="glassAlpha">毛玻璃不透明度 <output id="glassAlphaOut">76%</output></label>
+            <label for="glassAlpha">表面不透明度 <output id="glassAlphaOut">76%</output></label>
             <input type="range" id="glassAlpha" min="30" max="100" step="1" value="76">
-            <small>数值越高越不透明；越低越透出背景光影。</small>
+            <small>数值越高越接近实色表面。</small>
           </div>
           <div class="theme-row">
-            <label for="glassBlur">磨砂度 <output id="glassBlurOut">22px</output></label>
+            <label for="glassBlur">背景模糊 <output id="glassBlurOut">22px</output></label>
             <input type="range" id="glassBlur" min="0" max="40" step="1" value="22">
-            <small>数值越高，背景越模糊，磨砂感越强。</small>
+            <small>数值越高，透过表面看到的背景越模糊。</small>
           </div>
           <div class="actions">
             <button class="theme-preset" data-alpha="55" data-blur="12">清透</button>
@@ -209,40 +203,28 @@
           </div>
         </div>
 
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
-            <div><h3>材质动效</h3><p>控制玻璃、光晕、粒子、按钮流光和 Dock 放大的整体强度。</p></div>
-            <span class="mini-chip" id="materialChip">极致</span>
+            <div><h3>动效强度</h3><p>控制过渡、状态反馈和面板切换的动画幅度。</p></div>
+            <span class="mini-chip" id="materialChip">完整</span>
           </div>
           <div class="material-options" id="materialOptions">
-            <button class="material-option" data-material="none">
-              <strong>无</strong><span>关闭材质</span>
-            </button>
-            <button class="material-option" data-material="verylow">
-              <strong>极低</strong><span>几乎静态</span>
-            </button>
-            <button class="material-option" data-material="low">
-              <strong>低</strong><span>轻量静态</span>
-            </button>
-            <button class="material-option" data-material="medium">
-              <strong>中</strong><span>柔和动效</span>
-            </button>
-            <button class="material-option" data-material="high">
-              <strong>高</strong><span>完整材质</span>
-            </button>
-            <button class="material-option active" data-material="ultra">
-              <strong>极致</strong><span>全量光效</span>
-            </button>
+            <button class="material-option" data-material="none"><strong>无</strong><span>关闭动效</span></button>
+            <button class="material-option" data-material="verylow"><strong>极低</strong><span>几乎静态</span></button>
+            <button class="material-option" data-material="low"><strong>低</strong><span>轻量过渡</span></button>
+            <button class="material-option" data-material="medium"><strong>中</strong><span>标准动效</span></button>
+            <button class="material-option" data-material="high"><strong>高</strong><span>完整反馈</span></button>
+            <button class="material-option active" data-material="ultra"><strong>完整</strong><span>全部动效</span></button>
           </div>
         </div>
 
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
-            <div><h3>界面字体</h3><p>预设多款字体，切换后立即应用到整个界面。</p></div>
+            <div><h3>界面字体</h3><p>预设字体，切换后立即应用到整个界面。</p></div>
             <span class="mini-chip" id="fontChip">微软雅黑</span>
           </div>
           <div class="font-options" id="fontOptions">
-            <button class="font-option active" data-font="yahei"><strong>微软雅黑</strong><span>默认字体</span></button>
+            <button class="font-option active" data-font="yahei"><strong>微软雅黑</strong><span>系统默认</span></button>
             <button class="font-option" data-font="shige"><strong>诗歌明信片</strong><span>内置字体</span></button>
             <button class="font-option" data-font="song"><strong>宋体</strong><span>传统衬线</span></button>
             <button class="font-option" data-font="kai"><strong>楷体</strong><span>手写风格</span></button>
@@ -250,25 +232,23 @@
             <button class="font-option" data-font="deng"><strong>等线</strong><span>现代简洁</span></button>
           </div>
         </div>
-
-        <p class="icon-credit">图标：Morphicons · Lucide ｜ 动效：ReactBits Dock / GradientText / SpotlightCard / StarBorder</p>
       </section>
 
       <section class="panel" id="panel-zoom">
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
             <div><h3>网址缩放规则</h3><p>按顺序匹配，网址包含文字即命中；第一条生效。</p></div>
-            <button class="btn soft" id="addRuleBtn">＋ 添加规则</button>
+            <button class="btn soft" id="addRuleBtn">添加规则</button>
           </div>
           <div class="rule-head"><span>网址包含</span><span>缩放 %</span><span></span></div>
           <div class="rule-list" id="ruleList"></div>
           <div class="actions">
-            <button class="btn primary" id="saveRulesBtn"><span class="btn-glow"></span>保存规则</button>
+            <button class="btn primary" id="saveRulesBtn">保存规则</button>
             <button class="btn ghost" id="resetRulesBtn">恢复默认</button>
           </div>
           <p class="hint">「默认大小」是所有规则都没命中时使用的缩放。</p>
         </div>
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head"><div><h3>运行参数</h3><p>下次启动浏览器时生效</p></div></div>
           <div class="form-grid">
             <label>视频倍速 <input type="number" id="cfgRate" min="0.1" max="16" step="0.05" value="3.65"><em>×</em></label>
@@ -283,10 +263,10 @@
       </section>
 
       <section class="panel" id="panel-extensions">
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
             <div><h3>扩展管理</h3><p>启动自动化浏览器时按启用的扩展加载。</p></div>
-            <button class="btn primary" id="installExtBtn"><span class="btn-glow"></span>安装 ZIP 扩展</button>
+            <button class="btn primary" id="installExtBtn">安装 ZIP 扩展</button>
           </div>
           <input type="file" id="extFile" accept=".zip" hidden>
           <div class="ext-list" id="extList"></div>
@@ -295,10 +275,17 @@
       </section>
 
       <section class="panel" id="panel-updates">
-        <div class="card rb-spotlight">
+        <div class="card">
           <div class="card-head">
             <div><h3>更新公告</h3><p>内容来自 <span id="announcementSource">_internal/webui/announcements.json</span>，程序内只读显示。</p></div>
             <button class="btn soft" id="checkUpdateBtn">检查更新</button>
+          </div>
+          <div class="update-banner" id="updateBanner" hidden>
+            <div class="update-copy">
+              <strong id="updateTitle">发现新版本</strong>
+              <p id="updateDesc">更新包来自 GitHub Releases，安装后自动重启。</p>
+            </div>
+            <button class="btn primary" id="installUpdateBtn">下载并安装</button>
           </div>
           <div class="timeline" id="announcements"></div>
           <p class="error-text" id="announcementError"></p>
@@ -335,18 +322,18 @@
 
   <div class="modal about-modal" id="aboutModal" aria-hidden="true" role="dialog" aria-modal="true">
     <div class="modal-card about-card">
-      <button class="about-close" id="aboutClose" aria-label="关闭">×</button>
+      <button class="about-close" id="aboutClose" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       <div class="about-logo"><img src="/api/logo" alt="猫猫网课助手"></div>
       <h2>猫猫网课助手</h2>
       <p class="about-sub">智慧职教 / 优学院双模块自动学习助手</p>
-      <div class="about-version" id="aboutVersion">v2.2.0</div>
+      <div class="about-version" id="aboutVersion">v2.3.0</div>
       <div class="about-meta">
-        <div><span>程序版本</span><strong id="aboutProgramVersion">2.2.0</strong></div>
+        <div><span>程序版本</span><strong id="aboutProgramVersion">2.3.0</strong></div>
         <div><span>模块</span><strong>智慧职教 · 优学院</strong></div>
       </div>
       <p class="about-note">供个人学习和研究使用，严禁商业或非法用途。使用产生的一切后果由用户自行承担。</p>
-      <p class="about-credit">内置字体「诗歌明信片」版权归原作者所有。<br>界面动效：ReactBits Dock / GradientText / SpotlightCard / StarBorder。</p>
-      <button class="btn primary" id="aboutOk"><span class="btn-glow"></span>知道了</button>
+      <p class="about-credit">内置字体「诗歌明信片」版权归原作者所有。<br>图标：Lucide 线性图标。</p>
+      <button class="btn primary" id="aboutOk">知道了</button>
     </div>
   </div>
 
@@ -354,7 +341,7 @@
     <div class="modal-card disclaimer-card">
       <div class="disclaimer-head">
         <span class="disclaimer-badge">软件公告</span>
-        <span class="disclaimer-version">猫猫网课助手 v2.2.0</span>
+        <span class="disclaimer-version">猫猫网课助手 v2.3.0</span>
       </div>
       <h2>使用前请阅读免责声明</h2>
       <p class="disclaimer-sub">请仔细阅读以下内容。阅读 5 秒后，勾选「我已阅读并同意」并点击同意，才能使用本程序。</p>
@@ -365,7 +352,7 @@
       </label>
       <div class="actions">
         <button class="btn primary" id="disclaimerAgree" disabled>
-          <span class="btn-glow"></span><span id="disclaimerAgreeText">请阅读 5 秒</span>
+          <span id="disclaimerAgreeText">请阅读 5 秒</span>
         </button>
         <button class="btn ghost" id="disclaimerDecline">不同意并退出</button>
       </div>
@@ -373,17 +360,19 @@
     </div>
   </div>
 
+  <div class="modal github-modal" id="githubModal" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="modal-card github-card">
+      <h2>无法连接 GitHub</h2>
+      <p class="github-text">请自行前往 GitHub 下载或联系开发者。</p>
+      <p class="github-detail" id="githubDetail"></p>
+      <div class="actions">
+        <button class="btn primary" id="githubOpenBtn">前往 GitHub</button>
+        <button class="btn ghost" id="githubCloseBtn">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"><span id="toastText"></span></div>
   <script src="app.js"></script>
 </body>
 </html>
-
-
-
-
-
-
-
-
-
-
