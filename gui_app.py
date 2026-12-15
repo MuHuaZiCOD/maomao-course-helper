@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import http.server
 import io
 import json
@@ -35,9 +36,10 @@ from typing import Optional
 from urllib.parse import parse_qs, quote, urlparse
 
 import zjy_auto_next as core
+import license_core
 
 APP_NAME = "猫猫网课助手"
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.4.0"
 GITHUB_OWNER = "MuHuaZiCOD"
 GITHUB_REPO = "maomao-course-helper"
 GITHUB_LATEST_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
@@ -98,7 +100,7 @@ ANNOUNCEMENTS = [
 
 DEFAULT_CONFIG = {
     "rate": 3.65,
-    "non_video_wait": 5.0,
+    "non_video_wait": 3.0,
     "post_video_delay": 2.0,
     "zoom": 0.33,
 }
@@ -109,6 +111,7 @@ DEFAULT_ZOOM_RULES = [
     {"match": "coursePreview", "zoom": 1.0},
     {"match": "login", "zoom": 1.0},
     {"match": "passport", "zoom": 1.0},
+    {"match": "study/v2/index", "zoom": 1.0},
     {"match": "study", "zoom": 0.33},
     {"match": "zjy2.icve.com.cn", "zoom": 1.0},
 ]
@@ -122,13 +125,13 @@ ULEARNING_ZOOM_RULES = [
 DEFAULT_MODULE_CONFIGS = {
     "zjy": {
         "rate": 3.65,
-        "non_video_wait": 5.0,
+        "non_video_wait": 3.0,
         "post_video_delay": 2.0,
         "zoom": 0.33,
     },
     "ulearning": {
         "rate": 16.0,
-        "non_video_wait": 5.0,
+        "non_video_wait": 3.0,
         "post_video_delay": 2.0,
         "zoom": 1.0,
     },
@@ -183,6 +186,11 @@ ULEARNING_CREDENTIALS_FILE = DATA_DIR / "ulearning_credentials.json"
 EXTENSIONS_DIR = DATA_DIR / "extensions"
 EXTENSIONS_STATE = DATA_DIR / "extensions.json"
 DISCLAIMER_STATE_FILE = DATA_DIR / "disclaimer.json"
+AI_EXTENSIONS_DIR = DATA_DIR / "AI_Extensions"
+AI_EXTENSION_STATE = DATA_DIR / "ai_extension.json"
+AI_USED_KEYS_FILE = DATA_DIR / "ai_used_keys.json"
+UPDATE_STATE_FILE = DATA_DIR / "update_state.json"
+ANNOUNCEMENTS_OVERRIDE_FILE = DATA_DIR / "announcements.json"
 WEBUI_DIR = resource_dir() / "webui"
 APP_ICON = WEBUI_DIR / "assets" / "app.ico"
 
@@ -269,8 +277,8 @@ def install_kill_on_close_job() -> bool:
 BUNDLED_EXT_DIR = resource_dir() / "extensions" / "speedpilot-extension"
 DISCLAIMER_FILE = WEBUI_DIR / "disclaimer.txt"
 DATA_DISCLAIMER_FILE = DATA_DIR / "disclaimer.txt"
+# 两个模块共用同一份更新公告（2.4.0 起合并）
 ANNOUNCEMENTS_FILE = WEBUI_DIR / "announcements.json"
-ULEARNING_ANNOUNCEMENTS_FILE = WEBUI_DIR / "announcements_ulearning.json"
 ASSET_LOGO_DIR = WEBUI_DIR / "assets"
 DEFAULT_LOGO_FILE = ASSET_LOGO_DIR / "logo.svg"
 LOGO_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".svg")
@@ -300,12 +308,13 @@ MODULE_SPECS = {
         "name": "优学院",
         "start_url": "https://umooc.ulearning.cn/pc.html#/login",
         "login_url": "https://umooc.ulearning.cn/pc.html#/login",
-        "announcements": ULEARNING_ANNOUNCEMENTS_FILE,
+        "announcements": ANNOUNCEMENTS_FILE,
         "profile": ULEARNING_PROFILE,
         "login_state": ULEARNING_LOGIN_STATE,
         "login_log": ULEARNING_LOGIN_LOG,
         "run_log": ULEARNING_RUN_LOG,
         "stop_file": ULEARNING_STOP_FILE,
+        # 公告不再按模块拆分：两个模块读同一个 announcements.json
         "zoom_rules": ULEARNING_ZOOM_RULES_FILE,
         "next_selectors": [".next-page-btn", ".next-btn"],
         "course_index": "https://www.ulearning.cn/",
@@ -391,7 +400,10 @@ def load_disclaimer() -> str:
 
 def announcement_candidates(path: Optional[Path] = None) -> list[Path]:
     target = Path(path) if path else ANNOUNCEMENTS_FILE
-    return [target] if target.is_file() else []
+    result = [target] if target.is_file() else []
+    if ANNOUNCEMENTS_OVERRIDE_FILE.is_file() and ANNOUNCEMENTS_OVERRIDE_FILE != target:
+        result.insert(0, ANNOUNCEMENTS_OVERRIDE_FILE)
+    return result
 
 
 def normalize_announcements(raw) -> list[dict]:
@@ -417,21 +429,62 @@ def normalize_announcements(raw) -> list[dict]:
     return clean
 
 
-def load_announcements_with_status(path: Optional[Path] = None) -> tuple[list[dict], str, Optional[Path]]:
-    errors = []
-    for candidate in announcement_candidates(path):
-        try:
-            raw = json.loads(candidate.read_text(encoding="utf-8-sig"))
-        except Exception as exc:
-            errors.append(f"{candidate.name}: {exc}")
+def _read_announcements_file(path: Path) -> tuple[list[dict], str]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        return [], f"{path.name}: {exc}"
+    clean = normalize_announcements(raw)
+    if not clean:
+        return [], f"{path.name}: 格式不正确，需要数组或单个对象"
+    return clean, ""
+
+
+def merge_announcements(primary, extra) -> list[dict]:
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for item in list(primary or []) + list(extra or []):
+        if not isinstance(item, dict):
             continue
-        clean = normalize_announcements(raw)
+        version = str(item.get("version", "")).strip()
+        if not version:
+            continue
+        key = version.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(dict(item))
+    merged.sort(key=lambda item: version_tuple(item.get("version", "")), reverse=True)
+    return merged
+
+
+def load_announcements_with_status(path: Optional[Path] = None) -> tuple[list[dict], str, Optional[Path]]:
+    target = Path(path) if path else ANNOUNCEMENTS_FILE
+    errors: list[str] = []
+    bundled: list[dict] = []
+    source: Optional[Path] = None
+    if target.is_file():
+        clean, error = _read_announcements_file(target)
         if clean:
-            message = "；".join(errors[:1]) if errors else ""
-            return clean, message, candidate
-        errors.append(f"{candidate.name}: 格式不正确，需要数组或单个对象")
-    message = "；".join(errors[:2]) if errors else "未找到公告文件"
-    return list(ANNOUNCEMENTS), message, None
+            bundled = clean
+            source = target
+        else:
+            errors.append(error)
+    else:
+        errors.append("未找到公告文件")
+    if not bundled:
+        bundled = [dict(item) for item in ANNOUNCEMENTS]
+    override: list[dict] = []
+    if ANNOUNCEMENTS_OVERRIDE_FILE.is_file() and ANNOUNCEMENTS_OVERRIDE_FILE != target:
+        clean, error = _read_announcements_file(ANNOUNCEMENTS_OVERRIDE_FILE)
+        if clean:
+            override = clean
+            source = ANNOUNCEMENTS_OVERRIDE_FILE
+        else:
+            errors.append(error)
+    merged = merge_announcements(bundled, override) if override else bundled
+    message = "；".join(errors[:2]) if errors else ""
+    return merged, message, source
 
 
 def load_announcements(path: Optional[Path] = None) -> list[dict]:
@@ -447,7 +500,7 @@ def save_announcements(text: str) -> dict:
     if not clean:
         return {"ok": False, "error": "公告需要包含 version 和 notes"}
     try:
-        write_json_atomic(ANNOUNCEMENTS_FILE, clean)
+        write_json_atomic(ANNOUNCEMENTS_OVERRIDE_FILE, clean)
         return {"ok": True, "count": len(clean)}
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
@@ -463,6 +516,101 @@ def open_announcements_file() -> dict:
         return {"ok": True}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def load_update_state() -> dict:
+    raw = read_json(UPDATE_STATE_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "last_seen_version": str(raw.get("last_seen_version") or "").strip(),
+        "last_seen_notice_signature": str(raw.get("last_seen_notice_signature") or "").strip(),
+        "seen_announcement_version": str(raw.get("seen_announcement_version") or "").strip(),
+        "unread_announcement": bool(raw.get("unread_announcement")),
+    }
+
+
+def save_update_state(state: dict) -> None:
+    write_json_atomic(UPDATE_STATE_FILE, {
+        "last_seen_version": str(state.get("last_seen_version") or "").strip(),
+        "last_seen_notice_signature": str(state.get("last_seen_notice_signature") or "").strip(),
+        "seen_announcement_version": str(state.get("seen_announcement_version") or "").strip(),
+        "unread_announcement": bool(state.get("unread_announcement")),
+        "updated_at": int(time.time()),
+    })
+
+
+def announcement_signature(item: Optional[dict]) -> str:
+    if not item:
+        return ""
+    payload = json.dumps({
+        "version": str(item.get("version") or ""),
+        "date": str(item.get("date") or ""),
+        "notes": list(item.get("notes") or []),
+    }, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def update_notice_item(announcements: list[dict], version: str = APP_VERSION) -> Optional[dict]:
+    wanted = str(version or "").strip().lower().lstrip("v")
+    for item in announcements or []:
+        if str(item.get("version") or "").strip().lower().lstrip("v") == wanted:
+            return dict(item)
+    return dict(announcements[0]) if announcements else None
+
+
+def release_notes_from_body(body: str) -> list[str]:
+    """把 GitHub Release 的 Markdown 正文转成公告条目列表。"""
+    notes: list[str] = []
+    in_code = False
+    for raw_line in str(body or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not line or line.startswith("<!--"):
+            continue
+        if line.startswith("#") or re.match(r"^[-*_]{3,}$", line):
+            continue
+        line = re.sub(r"^>\s?", "", line)
+        line = re.sub(r"^[-*+•]\s+", "", line)
+        line = re.sub(r"^\d+[.)、]\s*", "", line)
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        line = re.sub(r"\s+", " ", line).strip()
+        if not line or line.lower().startswith("full changelog"):
+            continue
+        if line not in notes:
+            notes.append(line)
+        if len(notes) >= 40:
+            break
+    return notes
+
+
+def save_release_announcement(release: dict, path: Optional[Path] = None) -> tuple[list[dict], dict]:
+    """把 GitHub 最新 Release 同步进更新公告，写入 data/announcements.json。"""
+    latest = str(release.get("latest") or "").strip()
+    if not latest:
+        raise ValueError("新版本号为空")
+    notes = release_notes_from_body(release.get("body") or "")
+    if not notes:
+        notes = [f"发现新版本 v{latest}（当前 v{APP_VERSION}）。",
+                 "更新包来自 GitHub Releases，安装后自动重启，data 目录会保留。"]
+    published = str(release.get("published_at") or "").strip()
+    date = published[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", published) else time.strftime("%Y-%m-%d")
+    entry = {"version": latest, "date": date, "notes": notes}
+    override: list[dict] = []
+    if ANNOUNCEMENTS_OVERRIDE_FILE.is_file():
+        clean, _error = _read_announcements_file(ANNOUNCEMENTS_OVERRIDE_FILE)
+        override = clean
+    override = [item for item in override
+                if str(item.get("version") or "").strip().lower() != latest.lower()]
+    override.append(entry)
+    override = merge_announcements(override, [])
+    write_json_atomic(ANNOUNCEMENTS_OVERRIDE_FILE, override)
+    target = Path(path) if path else ANNOUNCEMENTS_FILE
+    announcements, _error, _source = load_announcements_with_status(target)
+    return announcements, entry
 
 
 def logo_candidates() -> list[Path]:
@@ -491,6 +639,25 @@ def current_logo_version() -> str:
         return str(int(path.stat().st_mtime_ns))
     except OSError:
         return "0"
+
+
+def current_app_icon() -> Optional[Path]:
+    """应用图标跟随 Logo：由当前 Logo 生成 ico，失败时回退打包内置图标。"""
+    bundled = APP_ICON if APP_ICON.exists() else None
+    logo = current_logo_path()
+    if logo.suffix.lower() != ".png" or not logo.is_file():
+        return bundled
+    cached = DATA_DIR / "app-icon.ico"
+    try:
+        if not cached.is_file() or cached.stat().st_mtime_ns < logo.stat().st_mtime_ns:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import icon_tool
+            icon_tool.build_ico(logo, cached)
+        if cached.is_file():
+            return cached
+    except Exception:
+        pass
+    return bundled
 
 
 def restore_default_logo() -> dict:
@@ -719,6 +886,18 @@ def run_login_helper(argv: Optional[list[str]] = None) -> int:
 # 扩展管理
 # --------------------------------------------------------------------------- #
 
+EXTENSION_MODULES = ("zjy", "ulearning")
+
+
+def normalize_enabled(value, default: bool = True) -> dict:
+    """把旧版 bool 或缺失状态统一成 {模块: 是否启用}。"""
+    if isinstance(value, dict):
+        return {module: bool(value.get(module, default)) for module in EXTENSION_MODULES}
+    if isinstance(value, bool):
+        return {module: value for module in EXTENSION_MODULES}
+    return {module: default for module in EXTENSION_MODULES}
+
+
 class ExtensionStore:
     def __init__(self) -> None:
         EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -726,14 +905,21 @@ class ExtensionStore:
         state = read_json(EXTENSIONS_STATE, {})
         if not isinstance(state, dict):
             state = {}
-        self.bundled_enabled = bool(state.get("bundled_enabled", True))
-        self.installed = state.get("installed", [])
-        if not isinstance(self.installed, list):
-            self.installed = []
+        self.bundled_enabled = normalize_enabled(state.get("bundled_enabled", True), True)
+        installed = state.get("installed", [])
+        if not isinstance(installed, list):
+            installed = []
+        self.installed = []
+        for entry in installed:
+            if not isinstance(entry, dict):
+                continue
+            item = dict(entry)
+            item["enabled"] = normalize_enabled(entry.get("enabled", True), True)
+            self.installed.append(item)
 
     def _save(self) -> None:
         write_json_atomic(EXTENSIONS_STATE, {
-            "bundled_enabled": bool(self.bundled_enabled),
+            "bundled_enabled": dict(self.bundled_enabled),
             "installed": self.installed,
         })
 
@@ -822,7 +1008,7 @@ class ExtensionStore:
                 "id": "speedpilot",
                 "name": str(bundled.get("name", "SpeedPilot")),
                 "version": str(bundled.get("version", "")),
-                "enabled": bool(self.bundled_enabled),
+                "enabled": dict(self.bundled_enabled),
                 "bundled": True,
                 "icon_url": self.icon_url("speedpilot"),
             })
@@ -839,35 +1025,43 @@ class ExtensionStore:
                 "id": ext_id,
                 "name": str(entry.get("name") or manifest.get("name", folder)),
                 "version": str(entry.get("version") or manifest.get("version", "")),
-                "enabled": bool(entry.get("enabled", True)),
+                "enabled": dict(normalize_enabled(entry.get("enabled", True), True)),
                 "bundled": False,
                 "icon_url": self.icon_url(ext_id),
             })
         return items
 
-    def paths(self) -> list[Path]:
+    def paths(self, module: str = "zjy") -> list[Path]:
+        module = module if module in EXTENSION_MODULES else "zjy"
         result: list[Path] = []
-        if self.bundled_enabled and (BUNDLED_EXT_DIR / "manifest.json").is_file():
+        if self.bundled_enabled.get(module) and (BUNDLED_EXT_DIR / "manifest.json").is_file():
             result.append(BUNDLED_EXT_DIR)
         for entry in self.installed:
-            if not isinstance(entry, dict) or not entry.get("enabled", True):
+            if not isinstance(entry, dict):
+                continue
+            enabled = normalize_enabled(entry.get("enabled", True), True)
+            if not enabled.get(module):
                 continue
             path = EXTENSIONS_DIR / str(entry.get("folder", ""))
             if (path / "manifest.json").is_file():
                 result.append(path)
         return result
 
-    def toggle(self, ext_id: str, enabled: bool) -> dict:
+    def toggle(self, ext_id: str, module: str, enabled: bool) -> dict:
+        if module not in EXTENSION_MODULES:
+            return {"ok": False, "error": "模块不存在"}
         with self.lock:
             if ext_id == "speedpilot":
-                self.bundled_enabled = bool(enabled)
+                self.bundled_enabled[module] = bool(enabled)
                 self._save()
-                return {"ok": True}
+                return {"ok": True, "enabled": dict(self.bundled_enabled)}
             for entry in self.installed:
                 if isinstance(entry, dict) and str(entry.get("id")) == ext_id:
-                    entry["enabled"] = bool(enabled)
+                    entry_enabled = normalize_enabled(entry.get("enabled", True), True)
+                    entry_enabled[module] = bool(enabled)
+                    entry["enabled"] = entry_enabled
                     self._save()
-                    return {"ok": True}
+                    return {"ok": True, "enabled": dict(entry_enabled)}
             return {"ok": False, "error": "扩展不存在"}
 
     def remove(self, ext_id: str) -> dict:
@@ -921,7 +1115,7 @@ class ExtensionStore:
                         "name": name,
                         "version": version,
                         "folder": slug,
-                        "enabled": True,
+                        "enabled": {module: True for module in EXTENSION_MODULES},
                     })
                     self._save()
                 return {"ok": True, "name": name, "version": version}
@@ -929,6 +1123,213 @@ class ExtensionStore:
                 shutil.rmtree(tmp, ignore_errors=True)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+
+# --------------------------------------------------------------------------- #
+# AI 扩展（密钥启用 + AI_Extensions 目录）
+# --------------------------------------------------------------------------- #
+
+def ai_extension_status() -> dict:
+    raw = read_json(AI_EXTENSION_STATE, {})
+    key_text = str(raw.get("key") or "") if isinstance(raw, dict) else ""
+    status = {
+        "enabled": False,
+        "kind": "",
+        "kind_label": "",
+        "expires_at": 0,
+        "remaining": None,
+        "error": "",
+        "folder": str(AI_EXTENSIONS_DIR),
+        "folder_exists": AI_EXTENSIONS_DIR.is_dir(),
+    }
+    if not key_text:
+        return status
+    try:
+        info = license_core.verify_key(key_text)
+    except license_core.LicenseExpired:
+        status["error"] = "试用密钥已过期"
+        return status
+    except license_core.LicenseError as exc:
+        status["error"] = str(exc)
+        return status
+    try:
+        AI_EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    status.update({
+        "enabled": True,
+        "kind": info["kind"],
+        "kind_label": license_core.describe(info),
+        "expires_at": info["expires_at"],
+        "remaining": info["remaining"],
+        "folder_exists": AI_EXTENSIONS_DIR.is_dir(),
+    })
+    return status
+
+
+AI_EXT_SCHEMA = "maomao.ai-extension"
+AI_EXT_VERSION = 1
+AI_REASONING_LEVELS = ("low", "medium", "high")
+AI_EXT_DEFAULT_NAME = "自定义模型"
+AI_EXT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
+
+
+def normalize_ai_extension(raw: dict, fallback_id: str = "") -> Optional[dict]:
+    """把 AI_Extensions 里的 JSON 规范成统一结构（字段缺失时给默认值）。"""
+    if not isinstance(raw, dict):
+        return None
+    ext_id = str(raw.get("id") or fallback_id or "").strip()
+    if not AI_EXT_ID_RE.match(ext_id):
+        return None
+    effort = str(raw.get("reasoning_effort") or "medium").strip().lower()
+    if effort not in AI_REASONING_LEVELS:
+        effort = "medium"
+    try:
+        created_at = int(raw.get("created_at") or 0)
+    except (TypeError, ValueError):
+        created_at = 0
+    try:
+        updated_at = int(raw.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        updated_at = 0
+    name = str(raw.get("name") or "").strip() or AI_EXT_DEFAULT_NAME
+    return {
+        "id": ext_id,
+        "name": name[:48],
+        "vendor": str(raw.get("vendor") or "").strip()[:32],
+        "api_base": str(raw.get("api_base") or "").strip()[:300],
+        "api_key": str(raw.get("api_key") or "").strip()[:400],
+        "model": str(raw.get("model") or "").strip()[:120],
+        "reasoning_effort": effort,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
+def ai_extension_path(ext_id: str) -> Optional[Path]:
+    if not AI_EXT_ID_RE.match(str(ext_id or "")):
+        return None
+    return AI_EXTENSIONS_DIR / f"{ext_id}.json"
+
+
+def list_ai_extensions() -> list[dict]:
+    try:
+        AI_EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []
+    items: list[dict] = []
+    try:
+        paths = sorted(AI_EXTENSIONS_DIR.glob("*.json"))
+    except OSError:
+        return []
+    for path in paths:
+        raw = read_json(path, {})
+        ext = normalize_ai_extension(raw, path.stem)
+        if ext:
+            items.append(ext)
+    items.sort(key=lambda item: (item["created_at"], item["id"]))
+    return items
+
+
+def create_ai_extension() -> dict:
+    try:
+        AI_EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"无法创建 AI_Extensions 文件夹：{exc}"}
+    now = int(time.time())
+    ext_id = f"custom-{now}-{os.urandom(2).hex()}"
+    extension = {
+        "id": ext_id,
+        "name": AI_EXT_DEFAULT_NAME,
+        "vendor": "",
+        "api_base": "",
+        "api_key": "",
+        "model": "",
+        "reasoning_effort": "medium",
+        "created_at": now,
+        "updated_at": now,
+    }
+    path = ai_extension_path(ext_id)
+    try:
+        write_json_atomic(path, {
+            "schema": AI_EXT_SCHEMA,
+            "version": AI_EXT_VERSION,
+            **extension,
+        })
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "extension": extension, "list": list_ai_extensions()}
+
+
+def save_ai_extension(data: dict) -> dict:
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "参数格式不正确"}
+    ext_id = str(data.get("id") or "").strip()
+    path = ai_extension_path(ext_id)
+    if path is None:
+        return {"ok": False, "error": "扩展 ID 不合法"}
+    existing = read_json(path, {})
+    if not isinstance(existing, dict):
+        existing = {}
+    merged = dict(existing)
+    merged.update({
+        "id": ext_id,
+        "name": str(data.get("name") or existing.get("name") or AI_EXT_DEFAULT_NAME),
+        "vendor": str(data.get("vendor") or ""),
+        "api_base": str(data.get("api_base") or ""),
+        "api_key": str(data.get("api_key") or ""),
+        "model": str(data.get("model") or ""),
+        "reasoning_effort": str(data.get("reasoning_effort") or "medium"),
+        "created_at": existing.get("created_at") or int(time.time()),
+        "updated_at": int(time.time()),
+    })
+    extension = normalize_ai_extension(merged, ext_id)
+    if not extension:
+        return {"ok": False, "error": "扩展数据不合法"}
+    try:
+        AI_EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(path, {
+            "schema": AI_EXT_SCHEMA,
+            "version": AI_EXT_VERSION,
+            **extension,
+        })
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "extension": extension, "list": list_ai_extensions()}
+
+
+def remove_ai_extension(ext_id: str) -> dict:
+    path = ai_extension_path(str(ext_id or ""))
+    if path is None:
+        return {"ok": False, "error": "扩展 ID 不合法"}
+    try:
+        if path.is_file():
+            path.unlink()
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "list": list_ai_extensions()}
+
+
+def activate_ai_extension(key_text: str) -> dict:
+    try:
+        # 一次性密钥：激活即占用，同一枚密钥不能再次使用
+        info = license_core.consume_key(key_text, AI_USED_KEYS_FILE)
+    except license_core.LicenseError as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        AI_EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"无法创建 AI_Extensions 文件夹：{exc}"}
+    try:
+        write_json_atomic(AI_EXTENSION_STATE, {
+            "key": license_core.normalize_key(key_text),
+            "kind": info["kind"],
+            "expires_at": info["expires_at"],
+            "activated_at": int(time.time()),
+        })
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "status": ai_extension_status()}
 
 
 # --------------------------------------------------------------------------- #
@@ -988,16 +1389,18 @@ class WebApi:
             if (module_id == "ulearning" and settings_version < 3
                     and abs(float(config.get("rate", 0)) - 1.5) < 1e-9):
                 config["rate"] = 16.0
+            if settings_version < 4 and abs(float(config.get("non_video_wait", 0)) - 5.0) < 1e-9:
+                config["non_video_wait"] = 3.0
             modules[module_id] = config
         active = raw.get("active_module", "zjy") if nested else "zjy"
         if active not in modules:
             active = "zjy"
-        return {"active_module": active, "modules": modules, "settings_version": 3}
+        return {"active_module": active, "modules": modules, "settings_version": 4}
 
     def _save_settings(self) -> None:
         self.settings["active_module"] = self.active_module
         self.settings["modules"][self.active_module] = dict(self.config)
-        self.settings["settings_version"] = 3
+        self.settings["settings_version"] = 4
         write_json_atomic(CONFIG_FILE, self.settings)
 
     def _load_zoom_rules(self, module_id: str) -> list[dict]:
@@ -1016,6 +1419,8 @@ class WebApi:
                 except (TypeError, ValueError):
                     continue
                 rules.append({"match": match, "zoom": zoom})
+            if module_id == "zjy":
+                rules = core.migrate_zoom_rules(rules)
             return rules
         defaults = DEFAULT_ZOOM_RULES if module_id == "zjy" else ULEARNING_ZOOM_RULES
         return [dict(rule) for rule in defaults]
@@ -1132,6 +1537,25 @@ class WebApi:
                 self.login_proc = None
             announcements, announcement_error, announcement_source = load_announcements_with_status(
                 spec["announcements"])
+            update_state = load_update_state()
+            latest_announcement_version = str(announcements[0].get("version") or "") if announcements else ""
+            current_announcement = update_notice_item(announcements, APP_VERSION) or {
+                "version": APP_VERSION, "date": "", "notes": []
+            }
+            last_seen_version = str(update_state.get("last_seen_version") or "")
+            version_advanced = version_tuple(APP_VERSION) > version_tuple(last_seen_version)
+            same_version_notes_changed = (
+                version_tuple(APP_VERSION) == version_tuple(last_seen_version)
+                and announcement_signature(current_announcement) != update_state.get("last_seen_notice_signature")
+            )
+            show_update_notice = bool(version_advanced or same_version_notes_changed)
+            update_dot = bool(
+                update_state.get("unread_announcement")
+                or (
+                    latest_announcement_version
+                    and latest_announcement_version != update_state.get("seen_announcement_version")
+                )
+            )
             credential_state = umooc_credential_state()
             running = self.proc is not None
             if running:
@@ -1184,10 +1608,16 @@ class WebApi:
                     for rule in self.zoom_rules
                 ],
                 "extensions": self.extensions.list(),
+                "ai_extension": ai_extension_status(),
+                "ai_extensions": list_ai_extensions(),
                 "announcements": announcements,
                 "announcement_error": announcement_error,
                 "announcement_source": str(announcement_source or spec["announcements"]),
                 "announcement_file": str(spec["announcements"]),
+                "show_update_notice": show_update_notice,
+                "update_dot": update_dot,
+                "current_announcement": current_announcement,
+                "update_state": update_state,
                 "logo_version": current_logo_version(),
                 "logo_path": str(current_logo_path()),
             }
@@ -1322,17 +1752,16 @@ class WebApi:
                 command.extend([
                     "--platform", "umooc",
                     "--credentials-file", str(ULEARNING_CREDENTIALS_FILE),
-                    "--no-extension",
                 ])
             else:
                 command.extend(["--course-index-url", spec["course_index"]])
                 for selector in spec["next_selectors"]:
                     command.extend(["--next-selector", selector])
-                ext_paths = self.extensions.paths()
-                for path in ext_paths:
-                    command.extend(["--extension-dir", str(path)])
-                if not ext_paths:
-                    command.append("--no-extension")
+            ext_paths = self.extensions.paths(self.active_module)
+            for path in ext_paths:
+                command.extend(["--extension-dir", str(path)])
+            if not ext_paths:
+                command.append("--no-extension")
             try:
                 self.proc = self._spawn(command)
             except Exception as exc:
@@ -1352,8 +1781,31 @@ class WebApi:
             self.stop_deadline = time.time() + 6
             return {"ok": True}
 
-    def toggle_extension(self, ext_id: str, enabled: bool) -> dict:
-        return self.extensions.toggle(ext_id, enabled)
+    def toggle_extension(self, ext_id: str, module: str, enabled: bool) -> dict:
+        return self.extensions.toggle(ext_id, module, enabled)
+
+    def ai_extension_state(self) -> dict:
+        return {"ok": True, "status": ai_extension_status()}
+
+    def activate_ai_extension(self, key_text: str) -> dict:
+        return activate_ai_extension(key_text)
+
+    def add_ai_extension(self) -> dict:
+        return create_ai_extension()
+
+    def save_ai_extension(self, data: dict) -> dict:
+        return save_ai_extension(data)
+
+    def remove_ai_extension(self, ext_id: str) -> dict:
+        return remove_ai_extension(ext_id)
+
+    def open_ai_extensions(self) -> dict:
+        try:
+            AI_EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(AI_EXTENSIONS_DIR))  # type: ignore[attr-defined]
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def remove_extension(self, ext_id: str) -> dict:
         return self.extensions.remove(ext_id)
@@ -1400,6 +1852,24 @@ class WebApi:
             message = f"当前已是最新版本 v{APP_VERSION}"
         else:
             message = f"当前 v{APP_VERSION}，GitHub 最新 v{latest}"
+        announcement = None
+        announcements = None
+        announcement_updated = False
+        announcement_error = ""
+        if has_update:
+            try:
+                announcements, announcement = save_release_announcement(
+                    release, module_spec(self.active_module)["announcements"])
+                announcement_updated = True
+            except Exception as exc:
+                announcement_error = f"{type(exc).__name__}: {exc}"
+            if announcement_updated:
+                try:
+                    state = load_update_state()
+                    state["unread_announcement"] = True
+                    save_update_state(state)
+                except OSError as exc:
+                    announcement_error = f"{type(exc).__name__}: {exc}"
         return {
             "ok": True,
             "current": APP_VERSION,
@@ -1410,6 +1880,10 @@ class WebApi:
             "asset_url": release.get("asset_url") or "",
             "asset_name": release.get("asset_name") or "",
             "frozen": bool(getattr(sys, "frozen", False)),
+            "announcement_updated": announcement_updated,
+            "announcement": announcement,
+            "announcements": announcements,
+            "announcement_error": announcement_error,
         }
 
     def install_update(self) -> dict:
@@ -1499,6 +1973,45 @@ class WebApi:
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": True}
+
+    # ---- 更新公告弹窗 / 菜单红点 ----
+    def accept_update_notice(self) -> dict:
+        with self.lock:
+            spec = module_spec(self.active_module)
+            announcements, _error, _source = load_announcements_with_status(spec["announcements"])
+            latest = str(announcements[0].get("version") or "") if announcements else ""
+            state = load_update_state()
+            state["last_seen_version"] = APP_VERSION
+            state["last_seen_notice_signature"] = announcement_signature(
+                update_notice_item(announcements, APP_VERSION) or (announcements[0] if announcements else None)
+            )
+            if (latest and not state.get("unread_announcement")
+                    and version_tuple(latest) <= version_tuple(APP_VERSION)):
+                state["seen_announcement_version"] = latest
+            try:
+                save_update_state(state)
+            except OSError as exc:
+                return {"ok": False, "error": str(exc)}
+            update_dot = bool(
+                state.get("unread_announcement")
+                or (latest and latest != state.get("seen_announcement_version"))
+            )
+            return {"ok": True, "show_update_notice": False, "update_dot": update_dot}
+
+    def accept_announcements(self) -> dict:
+        with self.lock:
+            spec = module_spec(self.active_module)
+            announcements, _error, _source = load_announcements_with_status(spec["announcements"])
+            latest = str(announcements[0].get("version") or "") if announcements else ""
+            state = load_update_state()
+            if latest:
+                state["seen_announcement_version"] = latest
+            state["unread_announcement"] = False
+            try:
+                save_update_state(state)
+            except OSError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "update_dot": False}
 
     # ---- 无边框窗口控制 ----
     def window_minimize(self) -> dict:
@@ -1664,6 +2177,8 @@ def _release_info(tag: str, html_url: str) -> dict:
         "asset_url": (f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/"
                       f"{tag}/{asset_name}"),
         "html_url": html_url,
+        "body": "",
+        "published_at": "",
     }
 
 
@@ -1678,7 +2193,8 @@ def _github_release_via_api() -> Optional[dict]:
              "--header", "Accept: application/vnd.github+json",
              "--header", f"User-Agent: MaoMaoHelper/{APP_VERSION}",
              GITHUB_API_LATEST],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            creationflags=CREATE_NO_WINDOW)
         if result.returncode != 0:
             return None
         data = json.loads(result.stdout)
@@ -1704,6 +2220,8 @@ def _github_release_via_api() -> Optional[dict]:
             "asset_url": asset_url,
             "html_url": str(data.get("html_url") or
                             f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/tag/{tag}"),
+            "body": str(data.get("body") or ""),
+            "published_at": str(data.get("published_at") or ""),
         }
     except Exception:
         return None
@@ -1721,7 +2239,8 @@ def github_latest_release() -> dict:
                 [curl, "-sS", "-L", "-o", os.devnull, "-w", "%{url_effective}",
                  "--ssl-no-revoke", "--retry", "2", "--retry-delay", "1",
                  "--max-time", "15", GITHUB_LATEST_URL],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                creationflags=CREATE_NO_WINDOW)
             if result.returncode == 0:
                 final_url = result.stdout.strip()
                 match = re.search(r"/releases/tag/([^/?#]+)", final_url)
@@ -1756,7 +2275,8 @@ def _download_asset(asset_url: str, zip_path: Path) -> None:
                 [curl, "-sS", "-L", "--fail", "--retry", "2", "--ssl-no-revoke",
                  "--connect-timeout", "15", "--max-time", "300",
                  "-o", str(zip_path), asset_url],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=320)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=320,
+                creationflags=CREATE_NO_WINDOW)
             if result.returncode == 0 and zip_path.is_file() and zip_path.stat().st_size > 1024:
                 return
             curl_error = (result.stderr or "").strip() or f"curl exit {result.returncode}"
@@ -2034,7 +2554,16 @@ def run_gui() -> int:
                 "/api/save_config": lambda: self.api_ref.save_config(data),
                 "/api/save_rules": lambda: self.api_ref.save_zoom_rules(data.get("rules", [])),
                 "/api/toggle_ext": lambda: self.api_ref.toggle_extension(
-                    str(data.get("id", "")), bool(data.get("enabled", True))),
+                    str(data.get("id", "")), str(data.get("module") or "zjy"),
+                    bool(data.get("enabled", True))),
+                "/api/ai_ext_status": lambda: self.api_ref.ai_extension_state(),
+                "/api/ai_ext_activate": lambda: self.api_ref.activate_ai_extension(
+                    str(data.get("key", ""))),
+                "/api/ai_ext_open": lambda: self.api_ref.open_ai_extensions(),
+                "/api/ai_ext_add": lambda: self.api_ref.add_ai_extension(),
+                "/api/ai_ext_save": lambda: self.api_ref.save_ai_extension(data),
+                "/api/ai_ext_remove": lambda: self.api_ref.remove_ai_extension(
+                    str(data.get("id", ""))),
                 "/api/remove_ext": lambda: self.api_ref.remove_extension(str(data.get("id", ""))),
                 "/api/install_ext": lambda: self.api_ref.install_extension(
                     str(data.get("filename", "extension.zip")), str(data.get("data", ""))),
@@ -2050,6 +2579,8 @@ def run_gui() -> int:
                 "/api/install_update": lambda: self.api_ref.install_update(),
                 "/api/open_github": lambda: self.api_ref.open_github(),
                 "/api/accept_disclaimer": lambda: self.api_ref.accept_disclaimer(),
+                "/api/accept_update_notice": lambda: self.api_ref.accept_update_notice(),
+                "/api/accept_announcements": lambda: self.api_ref.accept_announcements(),
                 "/api/window/minimize": lambda: self.api_ref.window_minimize(),
                 "/api/window/maximize": lambda: self.api_ref.window_toggle_maximize(),
                 "/api/window/close": lambda: self.api_ref.window_close(),
@@ -2091,11 +2622,12 @@ def run_gui() -> int:
         api._shutdown()
 
     window.events.closed += on_closed
+    icon_path = current_app_icon()
     webview.start(gui="edgechromium",
                   debug=bool(os.environ.get("ZJY_WEBVIEW_DEBUG")),
                   private_mode=False,
                   storage_path=str(WEBVIEW_STORAGE_DIR),
-                  icon=str(APP_ICON) if APP_ICON.exists() else None)
+                  icon=str(icon_path) if icon_path else None)
     return 0
 
 

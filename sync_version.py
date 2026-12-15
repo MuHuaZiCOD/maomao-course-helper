@@ -75,7 +75,7 @@ def default_targets() -> list[Target]:
         )),
         Target("README.md", ROOT / "README.md", (
             Rule("README 标题",
-                 r'^(?P<pre># 猫猫网课助手 v)(?P<ver>[0-9][0-9.]*)'),
+                 r'^(?P<pre>(?:# |<h1 align="center">)猫猫网课助手 v)(?P<ver>[0-9][0-9.]*)'),
             Rule("README 下载包名",
                  r'(?P<pre>MaoMaoHelper-v)(?P<ver>[0-9][0-9.]*)(?P<post>-win64[.]zip)'),
         )),

@@ -1,0 +1,13 @@
+{
+  "schema": "maomao.ai-extension",
+  "version": 1,
+  "id": "custom-model",
+  "name": "自定义模型",
+  "vendor": "",
+  "api_base": "",
+  "api_key": "",
+  "model": "",
+  "reasoning_effort": "medium",
+  "created_at": 0,
+  "updated_at": 0
+}

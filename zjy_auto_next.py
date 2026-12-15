@@ -56,6 +56,7 @@ DEFAULT_ZOOM_RULES = [
     {"match": "coursePreview", "zoom": 1.0},
     {"match": "login", "zoom": 1.0},
     {"match": "passport", "zoom": 1.0},
+    {"match": "study/v2/index", "zoom": 1.0},
     {"match": "study", "zoom": 0.33},
     {"match": "zjy2.icve.com.cn", "zoom": 1.0},
 ]
@@ -151,6 +152,169 @@ JS_END_MARKER = r"""
   return false;
 }
 """ % (repr(list(LAST_TEXTS)).replace("'", '"'),)
+
+# --------------------------------------------------------------------------- #
+# 自动选择下一个未完成模块（课程首页 spoccourseIndex）
+# --------------------------------------------------------------------------- #
+# 模块行：.list > .listItem[id$="_fm"]，进度在 [role=progressbar][aria-valuenow] 或「已学：x%」
+JS_AUTO_MODULE_LIST = r"""
+() => {
+  const rows = Array.from(document.querySelectorAll('.list > .listItem[id$="_fm"]'));
+  const parse = (el) => {
+    const bar = el.querySelector(':scope > .items [role="progressbar"]');
+    if (bar) {
+      const value = parseInt(bar.getAttribute('aria-valuenow'), 10);
+      if (!Number.isNaN(value)) return value;
+    }
+    const texts = Array.from(el.querySelectorAll(':scope > .items .el-progress__text'));
+    for (const node of texts) {
+      const m = /(\d+)\s*%/.exec(node.textContent || '');
+      if (m) return parseInt(m[1], 10);
+    }
+    return null;
+  };
+  return rows.map((el) => {
+    const titleEl = el.querySelector(':scope > .items .tit');
+    return {
+      id: el.id,
+      title: (titleEl ? titleEl.textContent : '').trim(),
+      value: parse(el),
+      expanded: Array.from(el.children).some((child) => child.id && child.querySelector('.iChild')),
+    };
+  });
+}
+"""
+
+# 点击模块行展开小节
+JS_AUTO_MODULE_EXPAND = r"""
+(moduleId) => new Promise((resolve) => {
+  const row = document.getElementById(moduleId);
+  if (!row) return resolve(false);
+  const hasSections = () => Array.from(row.children).some((child) => child.id && child.querySelector('.iChild'));
+  if (hasSections()) return resolve(true);
+  const targets = [
+    row.querySelector(':scope > .items .tit'),
+    row.querySelector(':scope > .items'),
+    row,
+  ].filter(Boolean);
+  let index = 0;
+  const attempt = () => {
+    if (hasSections()) return resolve(true);
+    if (index >= targets.length) return resolve(false);
+    const target = targets[index++];
+    try { target.click(); } catch (e) {}
+    let waited = 0;
+    const timer = setInterval(() => {
+      waited += 150;
+      if (hasSections()) {
+        clearInterval(timer);
+        resolve(true);
+        return;
+      }
+      if (waited >= 2600) {
+        clearInterval(timer);
+        setTimeout(attempt, 100);
+      }
+    }, 150);
+  };
+  attempt();
+})
+"""
+
+# 逐个小节展开（懒加载 .fList），按 DOM 顺序收集课件叶子与进度
+JS_AUTO_MODULE_LEAVES = r"""
+async ({moduleId, skipPattern}) => {
+  const row = document.getElementById(moduleId);
+  if (!row) return {ok: false, reason: 'missing', leaves: []};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let skip = null;
+  try { skip = new RegExp(skipPattern, 'i'); } catch (e) { skip = null; }
+  const percentOf = (el) => {
+    if (!el) return null;
+    const m = /(\d+)\s*%/.exec(el.textContent || '');
+    return m ? parseInt(m[1], 10) : null;
+  };
+  const sections = Array.from(row.children).filter((c) => c.id && c.querySelector('.iChild'));
+  const leaves = [];
+  const walk = (parent, sectionTitle, groupTitle) => {
+    Array.from(parent.children).forEach((el) => {
+      if (!el.id) return;
+      if (el.classList.contains('fItem')) {
+        const nameNode = el.querySelector('.fIteml .name') || el.querySelector('.name');
+        leaves.push({
+          id: el.id,
+          name: nameNode ? nameNode.textContent.trim() : '',
+          section: sectionTitle,
+          group: groupTitle,
+          percent: percentOf(el.querySelector('.ziProgress')),
+        });
+      } else if (el.classList.contains('fwenjianjia')) {
+        const nameNode = el.querySelector(':scope > .fwi .name') || el.querySelector('.name');
+        const name = nameNode ? nameNode.textContent.trim() : '';
+        const ownProgress = el.querySelector(':scope > .fwi .ziProgress');
+        const hasChildren = !!el.querySelector('.fItem[id], .fwenjianjia[id]');
+        if (!hasChildren) {
+          leaves.push({
+            id: el.id,
+            name,
+            section: sectionTitle,
+            group: groupTitle,
+            percent: percentOf(ownProgress || el.querySelector('.ziProgress')),
+          });
+        } else {
+          walk(el, sectionTitle, groupTitle ? (groupTitle + ' / ' + name) : name);
+        }
+      }
+    });
+  };
+  for (const sec of sections) {
+    const secTitleEl = sec.querySelector(':scope > .items .tit');
+    const secTitle = (secTitleEl ? secTitleEl.textContent : '').trim();
+    if (skip && skip.test(secTitle)) continue;
+    const fList = sec.querySelector(':scope > .fList');
+    if (!fList) continue;
+    if (!fList.children.length) {
+      const target = secTitleEl || sec.querySelector(':scope > .items');
+      if (target) {
+        try { target.click(); } catch (e) {}
+      }
+      let waited = 0;
+      while (waited < 5000 && !fList.children.length) {
+        await sleep(200);
+        waited += 200;
+      }
+    }
+    if (!fList.children.length) continue;
+    walk(fList, secTitle, '');
+  }
+  return {
+    ok: true,
+    title: ((row.querySelector(':scope > .items .tit') || {}).textContent || '').trim(),
+    sections: sections.map((s) => ((s.querySelector(':scope > .items .tit') || {}).textContent || '').trim()),
+    leaves,
+  };
+}
+"""
+
+# 点击课件叶子（先点内部行，再退回点容器本身）
+JS_AUTO_CLICK_LEAF = r"""
+({leafId, mode}) => {
+  const el = document.getElementById(leafId);
+  if (!el) return false;
+  let target = el;
+  if (mode !== 'self') {
+    target = el.classList.contains('fwenjianjia')
+      ? (el.querySelector(':scope > .fwi') || el)
+      : (el.querySelector('.fIteml') || el);
+  }
+  try {
+    target.click();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+"""
 
 # 读取 <video> 的状态（可见性、进度、是否结束、播放速率）
 JS_VIDEO_INFO = r"""
@@ -1457,15 +1621,233 @@ def prepare_session(page: Page, args: argparse.Namespace) -> None:
         pause(page, 1.0)
 
 
+COURSEWARE_ID_RE = re.compile(r"/courseware\?(?:[^#]*&)?id=([^&#]+)")
+AUTO_MODULE_SKIP_PATTERN = r"测验|测试|考试|作业|讨论|问卷|投票"
+
+
+def courseware_id_from_url(url: str) -> str:
+    match = COURSEWARE_ID_RE.search(url or "")
+    return match.group(1) if match else ""
+
+
+def wait_course_modules(page: Page, timeout: float = 15.0) -> list[dict]:
+    """等待课程首页的模块列表加载（模块行 + 进度）。"""
+    deadline = time.time() + timeout
+    last: list[dict] = []
+    while time.time() < deadline:
+        if page.is_closed():
+            raise PageClosed()
+        rows: list[dict] = []
+        for frame in page.frames:
+            try:
+                found = frame.evaluate(JS_AUTO_MODULE_LIST) or []
+            except Exception:
+                found = []
+            if found:
+                rows = found
+                break
+        if rows:
+            last = rows
+            if any(row.get("value") is not None for row in rows):
+                return rows
+        pause(page, 0.4)
+    return last
+
+
+def expand_module_row(page: Page, module_id: str) -> bool:
+    for frame in page.frames:
+        try:
+            if frame.evaluate(JS_AUTO_MODULE_EXPAND, module_id):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def collect_module_leaves(page: Page, module_id: str) -> list[dict]:
+    for frame in page.frames:
+        try:
+            result = frame.evaluate(JS_AUTO_MODULE_LEAVES, {
+                "moduleId": module_id,
+                "skipPattern": AUTO_MODULE_SKIP_PATTERN,
+            })
+        except Exception:
+            continue
+        if isinstance(result, dict) and result.get("ok"):
+            return [leaf for leaf in result.get("leaves") or [] if leaf.get("id")]
+    return []
+
+
+def click_module_leaf(page: Page, leaf_id: str, mode: str = "inner") -> bool:
+    before = page.url
+    for frame in page.frames:
+        try:
+            if frame.evaluate(JS_AUTO_CLICK_LEAF, {"leafId": leaf_id, "mode": mode}):
+                return True
+        except Exception:
+            # 点击触发了同步跳转时上下文会被销毁
+            if page.is_closed() or page.url != before:
+                return True
+            continue
+    return False
+
+
+def wait_courseware_or_nav(page: Page, old_url: str, timeout: float = 8.0) -> str:
+    """轮询等待：进入课件页返回 courseware；地址变了返回 nav；回到课程首页返回 index。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if page.is_closed():
+            raise PageClosed()
+        if is_courseware_page(page):
+            return "courseware"
+        if page.url != old_url:
+            if is_course_page(page):
+                return "index"
+            return "nav"
+        pause(page, 0.4)
+    return ""
+
+
+def leaf_is_candidate(leaf: dict, skip_pattern: str, last_id: str) -> bool:
+    name = str(leaf.get("name") or "")
+    if re.search(skip_pattern, name, re.I):
+        return False
+    leaf_id = str(leaf.get("id") or "")
+    if last_id and leaf_id == last_id:
+        return False
+    percent = leaf.get("percent")
+    if percent is None:
+        return True
+    try:
+        return float(percent) < 100.0
+    except (TypeError, ValueError):
+        return True
+
+
+def leaf_description(module_title: str, leaf: dict) -> str:
+    parts = [module_title]
+    section = str(leaf.get("section") or "").strip()
+    group = str(leaf.get("group") or "").strip()
+    name = str(leaf.get("name") or "").strip()
+    if section:
+        parts.append(section)
+    if group:
+        parts.append(group)
+    if name:
+        parts.append(name)
+    return " / ".join(parts)
+
+
+def auto_start_next_module(page: Page, args: argparse.Namespace) -> Optional[str]:
+    """在课程首页自动选中第一个未完成模块，并进入其中第一个未完成普通课件。
+
+    返回进入的课件描述；没有可自动进入的课返回 None（由调用方退回手动等待）。
+    """
+    if getattr(args, "no_auto_module", False):
+        return None
+    try:
+        # 刚回到课程首页时 SPA 还没渲染出「教学内容」和模块列表，
+        # 这里直接等模块列表出现，避免页面未加载完就跳过自动选择。
+        rows = wait_course_modules(page, 15.0)
+        if not rows:
+            log.info("课程首页未找到模块列表，跳过自动选择。")
+            return None
+        pause(page, 1.2)  # 等进度数字渲染稳定
+        try:
+            refreshed = wait_course_modules(page, 4.0)
+            if refreshed:
+                rows = refreshed
+        except Exception:
+            pass
+        last_id = (courseware_id_from_url(page.url)
+                   or str(getattr(args, "_last_courseware_id", "") or ""))
+        incomplete = [
+            row for row in rows
+            if row.get("value") is None or float(row.get("value") or 0) < 100.0
+        ]
+        if not incomplete:
+            log.info("所有模块进度均为 100%%，没有需要自动进入的模块。")
+            return None
+        shown = "、".join(
+            f"{row.get('title') or '?'}（{'已学 ' + str(row.get('value')) + '%' if row.get('value') is not None else '进度未知'}）"
+            for row in incomplete[:4]
+        )
+        log.info("检测到未完成模块：%s", shown)
+
+        for row in incomplete:
+            module_id = str(row.get("id") or "")
+            title = str(row.get("title") or module_id)
+            if not module_id:
+                continue
+            log.info("自动展开模块「%s」…", title)
+            if not expand_module_row(page, module_id):
+                log.warning("模块「%s」展开失败，尝试下一个模块。", title)
+                continue
+            leaves = collect_module_leaves(page, module_id)
+            if not leaves:
+                log.warning("模块「%s」没有可进入的课件，尝试下一个模块。", title)
+                continue
+            candidates = [
+                leaf for leaf in leaves
+                if leaf_is_candidate(leaf, AUTO_MODULE_SKIP_PATTERN, last_id)
+            ]
+            if not candidates:
+                log.info("模块「%s」只剩已完成课件或测验/考试，跳过。", title)
+                continue
+            for leaf in candidates:
+                desc = leaf_description(title, leaf)
+                percent = leaf.get("percent")
+                log.info("自动进入课件：%s%s", desc,
+                         f"（已学 {percent}%）" if percent is not None else "")
+                for mode in ("inner", "self"):
+                    before_url = page.url
+                    clicked = click_module_leaf(page, leaf["id"], mode)
+                    if not clicked and page.url == before_url and is_course_page(page):
+                        continue
+                    status = wait_courseware_or_nav(page, before_url, 8.0 if mode == "inner" else 14.0)
+                    if status == "courseware":
+                        try:
+                            setattr(args, "_last_courseware_id", leaf["id"])
+                        except Exception:
+                            pass
+                        return desc
+                    if status == "nav":
+                        if wait_for_courseware(page, 12.0):
+                            try:
+                                setattr(args, "_last_courseware_id", leaf["id"])
+                            except Exception:
+                                pass
+                            return desc
+                        break
+                    if status == "index":
+                        break
+                log.warning("点击「%s」后未进入课件页，尝试下一个候选。", leaf.get("name") or leaf["id"])
+                if not is_course_page(page):
+                    break
+        log.info("自动选择下一模块未成功，改为等待手动选择。")
+        return None
+    except PageClosed:
+        raise
+    except Exception as exc:
+        log.warning("自动选择下一模块失败：%s", exc)
+        return None
+
+
 def go_course_index(page: Page, args: argparse.Namespace) -> None:
     index = getattr(args, "course_index_url", None) or COURSE_INDEX_URL
+    previous_id = courseware_id_from_url(page.url)
+    if previous_id:
+        try:
+            setattr(args, "_last_courseware_id", previous_id)
+        except Exception:
+            pass
     log.info("当前章节已学完，返回课程首页：%s", index)
     try:
         page.goto(index, wait_until="domcontentloaded", timeout=60000)
     except Exception as exc:
         log.warning("打开课程首页失败：%s", exc)
     apply_zoom_for_url(page, args)
-    log.info("请在课程页选择下一章节/课件，程序会继续检测…")
+    log.info("已返回课程首页，正在查找可进入的下一模块…")
 
 
 def notify_message(args: argparse.Namespace, text: str,
@@ -1503,21 +1885,16 @@ def notify_message(args: argparse.Namespace, text: str,
     threading.Thread(target=worker, daemon=True).start()
 
 
-def notify_no_next(args: argparse.Namespace) -> None:
-    """「下一个课件：暂无」时播放提示音并弹出系统消息框。"""
-    text = ("当前章节已学完。\n\n"
-            "下一节课程：暂无\n\n"
-            "程序已返回课程首页，请选择下一章节 / 课件。")
-    notify_message(args, text)
-    log.info("已发出「下一节课程：暂无」声音和弹窗提示。")
-
-
 def end_of_course(page: Page, args: argparse.Namespace) -> bool:
-    """暂无下一课件：回到课程首页等待用户选择；返回 True 表示已进入新课件。"""
+    """暂无下一课件：回到课程首页，优先自动进入下一个未完成模块；返回 True 表示已进入新课件。"""
     if getattr(args, "finish_on_end", False):
         return False
     go_course_index(page, args)
-    notify_no_next(args)
+    picked = auto_start_next_module(page, args)
+    if picked:
+        apply_zoom_for_url(page, args)
+        log.info("已自动进入下一模块课件：%s", picked)
+        return True
     prepare_session(page, args)
     log.info("检测到新的课件，继续学习。")
     return True
@@ -1742,6 +2119,35 @@ def apply_zoom(page: Page, zoom: float) -> None:
         pass
 
 
+INDEX_ZOOM_URL = "https://zjy2.icve.com.cn/study/v2/index"
+
+
+def migrate_zoom_rules(rules: list[dict]) -> list[dict]:
+    """旧配置没有 study/v2/index 规则时补一条 100%，放在会命中它的规则前面。"""
+    items = [dict(rule) for rule in (rules or [])]
+    if not items:
+        return items
+    first_match = None
+    effective = None
+    for index, rule in enumerate(items):
+        match = str(rule.get("match", "")).strip().lower()
+        if not match:
+            continue
+        if "study/v2/index" in match:
+            return items  # 已经单独配置过该页面，保留用户设置
+        if first_match is None and match in INDEX_ZOOM_URL:
+            first_match = index
+            try:
+                effective = float(rule.get("zoom", 1.0))
+            except (TypeError, ValueError):
+                effective = None
+    if effective is not None and abs(effective - 1.0) < 0.01:
+        return items
+    items.insert(first_match if first_match is not None else 0,
+                 {"match": "study/v2/index", "zoom": 1.0})
+    return items
+
+
 def load_zoom_rules(path: Optional[str]) -> list[dict]:
     """读取网址缩放规则；文件不存在时使用默认规则。规则按顺序匹配。"""
     if not path:
@@ -1769,7 +2175,7 @@ def load_zoom_rules(path: Optional[str]) -> list[dict]:
             continue
         zoom = min(2.0, max(0.1, zoom))
         rules.append({"match": match, "zoom": zoom})
-    return rules
+    return migrate_zoom_rules(rules)
 
 
 def zoom_for_url(page: Page, args: argparse.Namespace) -> float:
@@ -2746,7 +3152,7 @@ def _umooc_wait_player_after_topic(context, page: Page, args: argparse.Namespace
 
 
 def _umooc_run(args: argparse.Namespace) -> int:
-    extension_dirs: list[Path] = []
+    extension_dirs = resolve_extensions(args)
     args.zoom_rules = load_zoom_rules(getattr(args, "zoom_rules_file", None))
     with sync_playwright() as playwright:
         context = launch_context(playwright, args, extension_dirs)
@@ -2858,7 +3264,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--poll", type=float, default=1.0, help="视频状态轮询间隔（秒）")
     parser.add_argument("--progress-every", type=float, default=30.0,
                         help="视频进度日志间隔（秒）")
-    parser.add_argument("--non-video-wait", type=float, default=5.0,
+    parser.add_argument("--non-video-wait", type=float, default=3.0,
                         help="非视频课件加载等待时间（秒），之后点击下一节")
     parser.add_argument("--page-flip", dest="page_flip", action="store_true", default=True,
                         help="文档/PPT 先自动点「下一页」翻到最后一页（默认开启）")
@@ -2897,8 +3303,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
                         help="识别到「暂无」后再确认等待的秒数，避免误判")
     parser.add_argument("--finish-on-end", action="store_true",
                         help="识别到最后一个课件后直接结束（离线测试用，正常不要加）")
+    parser.add_argument("--no-auto-module", action="store_true",
+                        help="学习完回到课程首页时，不自动进入下一个未完成模块（只等待手动选择）")
     parser.add_argument("--no-notify", action="store_true",
-                        help="「下一个课件：暂无」时不播放提示音、不弹窗")
+                        help="不播放提示音、不弹出系统消息框（优学院登录失败等提醒）")
     parser.add_argument("--module-file", default=None,
                         help="课程模块名称文件：一行一个，按顺序切换")
     parser.add_argument("--module", action="append", default=[],

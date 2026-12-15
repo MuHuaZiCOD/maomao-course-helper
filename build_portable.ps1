@@ -31,6 +31,14 @@ if ($CheckOnly) {
     return
 }
 
+# 应用图标跟随 Logo：每次打包前用 webui/assets/logo.png 重新生成多尺寸 app.ico
+$iconSource = Join-Path $PSScriptRoot "webui/assets/logo.png"
+$iconTarget = Join-Path $PSScriptRoot "webui/assets/app.ico"
+if (Test-Path $iconSource) {
+    & $python (Join-Path $PSScriptRoot "icon_tool.py") --source $iconSource --target $iconTarget
+    if ($LASTEXITCODE -ne 0) { Write-Host "生成图标失败，继续使用现有 app.ico" }
+}
+
 & $python -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot "requirements-build.txt")
 if ($LASTEXITCODE -ne 0) { throw "安装打包依赖失败" }
 
