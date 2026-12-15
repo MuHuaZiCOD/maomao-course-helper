@@ -78,7 +78,7 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
 ### After Finishing a Chapter (Auto Next Module)
 
 - When the footer shows "No next courseware", the app returns to the course home page and automatically picks the first unfinished module and courseware by the on-page "Learned: x%" progress;
-- Modules and sections are expanded automatically; quizzes, tests, exams, homework, discussions, surveys and polls are skipped and never completed automatically;
+- Modules and sections are expanded automatically; quizzes, tests, exams, homework, discussions and surveys are skipped and never completed automatically;
 - When all modules are 100% or only quizzes remain, the app waits quietly for a manual choice without popups or sounds;
 - Add `--no-auto-module` to the script to disable auto selection.
 
@@ -100,7 +100,7 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
 
 > If Windows shows "Windows protected your PC", click "More info" → "Run anyway".
 >
-> Requires Microsoft Edge WebView2 Runtime (usually bundled with Windows 10/11) and local Edge.
+> Requires WebView2 Runtime (usually bundled with Windows 10/11) and local Edge.
 
 ---
 
@@ -117,34 +117,21 @@ Entry: gear menu (top right) → "Extensions". The window has two entries: "Brow
 
 ### AI Extensions
 
-- Activation: click "AI Extensions" — the button is gray and shows "Click to enter key" until activated; after a valid key, it becomes bright and both buttons show no caption below;
-- The AI Extensions page shows "X hours X minutes left" or "Permanently unlocked" next to the title;
-- Trial keys show a "Switch key" button; it hides after switching to a permanent key; all keys are single-use and recorded by fingerprint on activation;
-- The list reads `*.json` files from `data/AI_Extensions/`; an empty folder prompts "Click Add extension to add one";
-- "Add extension" creates a "Custom model" entry; click it to edit name, API base, API key, model and reasoning effort (Low / Medium / High); "Remove model" deletes it;
-- Mainstream providers are recognized automatically by API domain, switching the entry name and logo and locking the name; unrecognized endpoints can use a custom name;
-- Recognized providers: OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Qwen, Kimi (Moonshot), Zhipu GLM, Doubao / Volcengine Ark, Tencent Hunyuan, Baidu ERNIE, iFlytek Spark, MiniMax, SiliconFlow, OpenRouter, Azure OpenAI, Groq, xAI, Mistral, Ollama (local);
-- Extension format is documented in `AI_Extensions/README.md`; copy `AI_Extensions/custom-model.json` to `data/AI_Extensions/` to preview;
-- Key state is stored in `data/ai_extension.json`.
-
-### Key Tool (Developer Only)
-
-- `license_core.py` is the local key verification module bundled with the app;
-- `keygen_gui.py` and `keygen_dist/猫猫密钥生成器.exe` are developer-only generator tools and are not shipped in release ZIPs;
-- Keys are 32-character Base32, grouped by 4 characters; trial keys last 24 hours, permanent keys do not expire;
-- **Single-use keys (v2)**: each key can activate once; fingerprints are stored in `data/ai_used_keys.json`; legacy v1 keys are disabled;
-- Rebuild the generator with `./build_keygen.ps1`.
-
----
+- Activation: click "AI Extensions" — the button is gray and shows "Click to enter key" until activated; clicking opens the key window; after a valid key, the button becomes available;
+- The list reads `*.json` extension files from `data/AI_Extensions/`;
+- "Add extension" creates a new extension (default name "Custom model") and adds it to the list;
+- Click an entry to edit: name, API base, API key, model and reasoning effort (Low / Medium / High); "Remove model" next to "Save" deletes it;
+- Mainstream providers are recognized automatically by API domain; when recognized, the entry name and icon switch to the provider and the name is locked; otherwise a custom name can be used;
+- Extension format is documented in `AI_Extensions/README.md`; `AI_Extensions/custom-model.json` is an example — copy it to `data/AI_Extensions/` to see it in the UI;
+- Recognized providers: OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Qwen, Kimi (Moonshot), Zhipu GLM, Doubao / Volcengine Ark, Tencent Hunyuan, Baidu ERNIE, iFlytek Spark, MiniMax, SiliconFlow, OpenRouter, Azure OpenAI, Groq, xAI, Mistral, Ollama (local).
 
 ## 3. Check for Updates
 
 The app checks GitHub for the latest version on startup, or click "Check for updates" in gear menu → "Update Notice".
 
-- When a new version is found, its release notes are synced into the Update Notice list and a red dot appears on "Update Notice" in the gear menu; opening the Update Notice page clears the red dot;
-- Click "Download and install" to download the matching release ZIP, replace program files and restart automatically;
+- Click "Download and install" after a new version is found; the app downloads the matching release ZIP, replaces program files and restarts automatically;
 - Updates replace program files only; the `data/` folder (login state, settings, extensions) is kept;
-- Automatic installation works for packaged builds only; source runs are told to use the release ZIP;
+- Automatic updates work for packaged builds only; source runs are told to use the release package;
 - If download fails, download manually from Releases and extract over the folder;
 - Update log: `%TEMP%/maomao-update.log`.
 
@@ -219,7 +206,7 @@ python gui_app.py
 
 ```powershell
 python sync_version.py            # verify
-python sync_version.py --set 2.4.0
+python sync_version.py --set 2.3.1
 python sync_version.py --write
 ```
 
@@ -274,9 +261,4 @@ Full text is shown on first launch and stored in `webui/disclaimer.txt`.
 - This software is for personal learning and research only;
 - Commercial or illegal use is strictly prohibited;
 - You are responsible for any consequences of use;
-- Follow your school's course requirements and platform rules;
-- It does not complete homework, quizzes or in-video questions for you;
-- Excessive playback speed may prevent the platform from recording study time;
-- The bundled font "诗歌明信片" is copyright of its original author.
-
-This project does not provide any "auto-brush" or "proxy exam" capability.
+- Follow your school's course requirements and platform rules.
