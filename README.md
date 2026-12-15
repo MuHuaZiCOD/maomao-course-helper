@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="webui/assets/logo.png" alt="猫猫网课助手 Logo" width="128" height="128">
+  <img src="webui/assets/logo-github.png" alt="猫猫网课助手 Logo" width="128" height="128">
 </p>
 
 <h1 align="center">猫猫网课助手 v2.4.0</h1>

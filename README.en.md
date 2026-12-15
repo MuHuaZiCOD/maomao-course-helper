@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="webui/assets/logo.png" alt="MaoMao Course Helper Logo" width="128" height="128">
+  <img src="webui/assets/logo-github.png" alt="MaoMao Course Helper Logo" width="128" height="128">
 </p>
 
 <h1 align="center">MaoMao Course Helper v2.4.0</h1>
