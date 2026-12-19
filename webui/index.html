@@ -15,7 +15,7 @@
           <div class="brand-mark"><img id="brandLogo" src="/api/logo" alt=""></div>
           <div class="brand-copy">
             <strong>猫猫网课助手</strong>
-            <span>MaoMao Course Helper · v<span id="version">2.4.0</span></span>
+            <span>MaoMao Course Helper · v<span id="version">2.6.0</span></span>
           </div>
         </div>
         <span class="titlebar-divider" aria-hidden="true"></span>
@@ -49,10 +49,10 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.5" r=".8"/></svg>
               关于软件
             </button>
-            <div class="settings-meta">猫猫网课助手 <span id="settingsVersion">v2.4.0</span></div>
+            <div class="settings-meta">猫猫网课助手 <span id="settingsVersion">v2.6.0</span></div>
           </div>
         </div>
-        <button class="icon-action" id="modeToggle" title="切换深色模式" aria-label="切换深色模式">
+        <button class="icon-action" id="modeToggle" title="切换界面颜色" aria-label="切换界面颜色">
           <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
           <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 7 7 0 1 0 20 15.5Z"/></svg>
         </button>
@@ -84,6 +84,7 @@
         <span class="module-indicator" id="moduleIndicator" aria-hidden="true"></span>
         <button class="module-btn active" data-module="zjy">智慧职教</button>
         <button class="module-btn" data-module="ulearning">优学院</button>
+        <button class="module-btn" data-module="unipus">U校园（旧版）</button>
       </div>
     </div>
 
@@ -102,6 +103,7 @@
             <div class="hero-meta">
               <span>起始页</span>
               <code id="startUrlCode">zjy2.icve.com.cn/study/v2/index</code>
+              <span class="hero-target" id="heroTarget" hidden></span>
             </div>
           </div>
           <div class="hero-aside">
@@ -129,63 +131,229 @@
       <section class="panel" id="panel-account">
         <div class="card account" id="accountCard">
           <div class="account-top">
-            <div class="avatar" id="avatar">未</div>
-            <div>
+            <div class="avatar" id="avatar">
+              <img id="avatarImg" alt="" hidden referrerpolicy="no-referrer">
+              <span id="avatarFallback">未</span>
+            </div>
+            <div class="account-identity">
               <h3 id="accountTitle">尚未登录</h3>
               <p id="accountDesc">登录后会把账号会话保存在本机浏览器配置里，不保存密码。</p>
             </div>
             <span class="pill" id="accountChip">未登录</span>
           </div>
-          <div class="account-meta">
-            <div><span>登录时间</span><strong id="loginTime">—</strong></div>
-            <div><span>登录页面</span><strong id="loginUrl">—</strong></div>
-            <div><span>Cookie 数量</span><strong id="loginCookies">—</strong></div>
-          </div>
           <div class="actions">
-            <button class="btn primary" id="loginBtn">打开 SSO 登录</button>
+            <button class="btn primary" id="loginBtn">扫码登录智慧职教</button>
             <button class="btn ghost" id="reloginBtn">重新登录</button>
           </div>
-          <p class="hint">登录成功前「启动浏览器」保持禁用；登录窗口关闭后会自动检测并保存会话。</p>
-        </div>
-
-        <div class="card log-card" id="loginLogCard">
-          <div class="card-head"><div><h3>登录日志</h3><p>SSO 窗口的检测过程</p></div><span class="mini-chip" id="loginChip">未登录</span></div>
-          <pre class="log" id="loginLog">尚未打开登录窗口。</pre>
+          <p class="hint">登录成功前「启动浏览器」保持禁用；点击登录后会在软件内弹出二维码，扫码成功后自动保存会话，并同步个人中心头像、姓名与学习空间课程。</p>
         </div>
 
         <div class="card account" id="umoocCard" hidden>
           <div class="account-top">
-            <div class="avatar" id="umoocAvatar">优</div>
-            <div>
-              <h3>优学院账号</h3>
-              <p>账号密码保存在本机；启动浏览器后会自动登录，不需要 Cookie 登录。</p>
+            <div class="avatar" id="umoocAvatar">
+              <img id="umoocAvatarImg" alt="" hidden referrerpolicy="no-referrer">
+              <span id="umoocAvatarFallback">优</span>
+            </div>
+            <div class="account-identity">
+              <h3 id="umoocTitle">优学院账号</h3>
+              <p id="umoocDesc">账号密码保存在本机；保存后会静默登录一次，读取个人中心头像、姓名与课程列表。</p>
             </div>
             <span class="pill" id="umoocChip">未保存</span>
           </div>
-          <form class="form-grid umooc-form" autocomplete="off" onsubmit="return false;">
+          <form class="form-grid umooc-form unipus-form" autocomplete="off" onsubmit="return false;">
             <label class="wide">账号 <input type="text" id="umoocUser" name="maomao_umooc_account" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="用户名 / 手机 / 邮箱"></label>
             <label class="wide">密码 <input type="password" id="umoocPass" name="maomao_umooc_secret" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="已保存后可留空"></label>
+            <label class="wide">AI 答题模型
+              <select id="umoocAiModel" name="maomao_umooc_ai" aria-label="AI 答题模型" hidden></select>
+              <div class="mm-dropdown" id="umoocAiDropdown">
+                <button type="button" class="mm-dropdown-toggle" aria-haspopup="listbox" aria-expanded="false"><span class="mm-dropdown-value">未配置 AI 模型</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <div class="mm-dropdown-menu" role="listbox" aria-label="AI 答题模型选项"></div>
+              </div>
+              <span class="mini-chip" id="umoocAiChip">未配置</span>
+            </label>
           </form>
+          <p class="hint unipus-ai-hint" id="umoocAiHint">自动答题前请先到「设置 → 扩展 → AI 扩展」配置答题模型；未配置时答题页面将无法自动完成。</p>
           <div class="actions">
             <button class="btn primary" id="saveUmoocBtn">保存账号密码</button>
             <button class="btn ghost" id="clearUmoocBtn">清除账号</button>
           </div>
-          <p class="hint" id="umoocHint">保存后即可启动浏览器：程序会打开优学院登录页并自动填写账号密码。</p>
+          <p class="hint" id="umoocHint">保存后会静默登录优学院，自动同步个人中心头像、姓名与课程列表。</p>
         </div>
+
+        <div class="card account" id="unipusCard" hidden>
+          <div class="account-top">
+            <div class="avatar" id="unipusAvatar">
+              <img id="unipusAvatarImg" alt="" hidden referrerpolicy="no-referrer">
+              <span id="unipusAvatarFallback">U</span>
+            </div>
+            <div class="account-identity">
+              <h3 id="unipusTitle">U校园账号</h3>
+              <p id="unipusDesc">账号密码保存在本机；保存后会静默登录 U校园（旧版），读取学生主页头像、姓名与课程列表。</p>
+            </div>
+            <span class="pill" id="unipusChip">未保存</span>
+          </div>
+          <form class="form-grid umooc-form unipus-form" autocomplete="off" onsubmit="return false;">
+            <label class="wide">账号 <input type="text" id="unipusUser" name="maomao_unipus_account" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="U校园账号 / 手机号 / 邮箱"></label>
+            <label class="wide">密码 <input type="password" id="unipusPass" name="maomao_unipus_secret" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="已保存后可留空"></label>
+            <label class="wide">AI 答题模型
+              <select id="unipusAiModel" name="maomao_unipus_ai" aria-label="AI 答题模型" hidden></select>
+              <div class="mm-dropdown" id="unipusAiDropdown">
+                <button type="button" class="mm-dropdown-toggle" aria-haspopup="listbox" aria-expanded="false"><span class="mm-dropdown-value">未配置 AI 模型</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <div class="mm-dropdown-menu" role="listbox" aria-label="AI 答题模型选项"></div>
+              </div>
+              <span class="mini-chip" id="unipusAiChip">未配置</span>
+            </label>
+            <label class="wide">语音合成（语音题）
+              <div class="mm-dropdown" id="unipusTtsDropdown">
+                <button type="button" class="mm-dropdown-toggle" aria-haspopup="listbox" aria-expanded="false"><span class="mm-dropdown-value">本地语音（系统语音，免费）</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <div class="mm-dropdown-menu" role="listbox" aria-label="语音合成模型选项"></div>
+              </div>
+              <span class="mini-chip" id="unipusTtsChip">本地生成</span>
+            </label>
+          </form>
+          <p class="hint unipus-ai-hint" id="unipusAiHint">答题前请先到「设置 → 扩展 → AI 扩展」配置 API 地址、API Key 与模型。</p>
+          <p class="hint unipus-ai-hint" id="unipusTtsHint">语音题会使用本地系统英文语音合成发音并注入作答；也可在「设置 → 扩展 → AI 扩展」添加 TTS 语音模型。</p>
+          <div class="actions">
+            <button class="btn primary" id="saveUnipusBtn">保存账号密码</button>
+            <button class="btn ghost" id="clearUnipusBtn">清除账号</button>
+          </div>
+          <p class="hint" id="unipusHint">保存后会静默登录 U校园（旧版），自动同步学生主页头像、姓名与课程列表。</p>
+        </div>
+
+        <div class="card course-card" id="courseCard" hidden>
+          <div class="card-head course-head">
+            <div>
+              <h3>我的课程</h3>
+              <p id="courseSub">登录后自动同步个人中心头像、姓名与课程列表。</p>
+            </div>
+            <div class="course-head-actions">
+              <span class="mini-chip" id="courseCountChip">0 门</span>
+              <button class="btn ghost btn-compact" id="refreshCoursesBtn" type="button">刷新</button>
+            </div>
+          </div>
+          <div class="course-grid course-skeleton" id="courseSkeleton" hidden aria-hidden="true">
+            <div class="course-tile is-skeleton">
+              <span class="sk-cover"></span>
+              <span class="course-body">
+                <span class="sk-line sk-title"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line sk-short"></span>
+              </span>
+            </div>
+            <div class="course-tile is-skeleton">
+              <span class="sk-cover"></span>
+              <span class="course-body">
+                <span class="sk-line sk-title"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line sk-short"></span>
+              </span>
+            </div>
+            <div class="course-tile is-skeleton">
+              <span class="sk-cover"></span>
+              <span class="course-body">
+                <span class="sk-line sk-title"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line sk-short"></span>
+              </span>
+            </div>
+            <div class="course-tile is-skeleton">
+              <span class="sk-cover"></span>
+              <span class="course-body">
+                <span class="sk-line sk-title"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line"></span>
+                <span class="sk-line sk-short"></span>
+              </span>
+            </div>
+          </div>
+          <div class="course-state" id="courseState" hidden>
+            <p id="courseStateText"></p>
+            <button class="btn ghost btn-compact" id="retryCoursesBtn" type="button" hidden>重新同步</button>
+          </div>
+          <div class="course-grid" id="courseGrid" role="radiogroup" aria-label="选择要学习的课程" hidden></div>
+          <p class="course-foot" id="courseFoot" hidden></p>
+        </div>
+
+        <div class="card log-card" id="umoocLogCard" hidden>
+          <div class="card-head">
+            <div><h3>登录运行日志</h3><p>优学院静默登录与资料同步过程</p></div>
+            <span class="mini-chip" id="umoocLogChip">未开始</span>
+          </div>
+          <pre class="log log-panel" id="umoocLog" tabindex="0" aria-label="优学院登录运行日志">保存账号后，这里会显示登录与同步的运行日志。</pre>
+        </div>
+
+        <div class="card log-card" id="unipusLogCard" hidden>
+          <div class="card-head">
+            <div><h3>登录运行日志</h3><p>U校园静默登录与资料同步过程</p></div>
+            <span class="mini-chip" id="unipusLogChip">未开始</span>
+          </div>
+          <pre class="log log-panel" id="unipusLog" tabindex="0" aria-label="U校园登录运行日志">保存账号后，这里会显示登录与同步的运行日志。</pre>
+        </div>
+
+        <div class="card log-card" id="loginLogCard">
+          <div class="card-head">
+            <div><h3>登录运行日志</h3><p>智慧职教扫码登录与资料同步过程</p></div>
+            <span class="mini-chip" id="loginChip">未登录</span>
+          </div>
+          <pre class="log log-panel" id="loginLog" tabindex="0" aria-label="智慧职教登录运行日志">点击「扫码登录智慧职教」后，这里会显示登录与同步的运行日志。</pre>
+        </div>
+
       </section>
 
       <section class="panel" id="panel-theme">
         <div class="card">
           <div class="card-head">
-            <div><h3>外观模式</h3><p>浅色或深色主题。</p></div>
-            <span class="mini-chip">外观</span>
+            <div><h3>界面颜色</h3><p>选择浅色、深色或跟随系统外观。</p></div>
+            <span class="mini-chip" id="interfaceColorChip">跟随系统</span>
           </div>
           <div class="setting-row">
             <div>
-              <strong>深色模式</strong>
-              <p>深色背景与深色表面，适合夜间使用。</p>
+              <strong>界面颜色</strong>
+              <p>浅色、深色，或跟随 Windows 系统外观自动切换。</p>
             </div>
-            <button class="switch" id="darkModeSwitch" title="切换深色模式" aria-label="切换深色模式"></button>
+            <div class="mm-dropdown" id="interfaceModeDropdown">
+              <button type="button" class="mm-dropdown-toggle" aria-haspopup="listbox" aria-expanded="false"><span class="mm-dropdown-value">跟随系统</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="mm-dropdown-menu" role="listbox" aria-label="界面颜色选项"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h3>主题色</h3><p>调整按钮、开关、发光与 Dock 高亮颜色。</p></div>
+            <span class="mini-chip" id="themeColorChip">#2F5FE0</span>
+          </div>
+          <div class="setting-row">
+            <div>
+              <strong>取色方式</strong>
+              <p>自定义 RGB，或跟随桌面强调色与壁纸配色。</p>
+            </div>
+            <div class="mm-dropdown" id="themeColorSourceDropdown">
+              <button type="button" class="mm-dropdown-toggle" aria-haspopup="listbox" aria-expanded="false"><span class="mm-dropdown-value">自定义 RGB</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="mm-dropdown-menu" role="listbox" aria-label="主题色来源"></div>
+            </div>
+          </div>
+          <div class="theme-color-panel" id="themeColorCustomPanel">
+            <div class="theme-color-custom-row">
+              <span class="theme-color-preview" id="themeColorPreview" aria-hidden="true"></span>
+              <div class="theme-rgb-fields">
+                <label>R <input type="number" id="accentR" min="0" max="255" step="1" inputmode="numeric" aria-label="红色通道"></label>
+                <label>G <input type="number" id="accentG" min="0" max="255" step="1" inputmode="numeric" aria-label="绿色通道"></label>
+                <label>B <input type="number" id="accentB" min="0" max="255" step="1" inputmode="numeric" aria-label="蓝色通道"></label>
+              </div>
+              <code class="theme-color-hex" id="themeColorHex">#2F5FE0</code>
+            </div>
+            <p class="theme-color-note">修改后立即生效并保存；按钮、开关、聚焦发光与 Dock 选中颜色会同步变化。</p>
+          </div>
+          <div class="theme-color-panel" id="themeColorDesktopPanel" hidden>
+            <p class="theme-color-note">从当前 Windows 桌面强调色与壁纸提取的颜色，点击即可应用。</p>
+            <div class="desktop-color-list" id="desktopColorList" role="listbox" aria-label="桌面颜色"></div>
+          </div>
+          <div class="actions">
+            <button class="btn ghost btn-compact" id="resetAccentBtn" type="button">恢复默认主题色</button>
           </div>
         </div>
 
@@ -313,10 +481,10 @@
       <div class="about-logo"><img src="/api/logo" alt="猫猫网课助手"></div>
       <h2>猫猫网课助手</h2>
       <p class="about-sub">多模块自动学习助手</p>
-      <div class="about-version" id="aboutVersion">v2.4.0</div>
+      <div class="about-version" id="aboutVersion">v2.6.0</div>
       <div class="about-meta">
-        <div><span>程序版本</span><strong id="aboutProgramVersion">2.4.0</strong></div>
-        <div><span>模块</span><strong>智慧职教 · 优学院</strong></div>
+        <div><span>程序版本</span><strong id="aboutProgramVersion">2.6.0</strong></div>
+        <div><span>模块</span><strong>智慧职教 · 优学院 · U校园（旧版）</strong></div>
       </div>
       <p class="about-note">供个人学习和研究使用，严禁商业或非法用途。使用产生的一切后果由用户自行承担。</p>
       <p class="about-credit">内置字体「诗歌明信片」版权归原作者所有。<br>图标：Lucide 线性图标。</p>
@@ -328,7 +496,7 @@
     <div class="modal-card disclaimer-card">
       <div class="disclaimer-head">
         <span class="disclaimer-badge">软件公告</span>
-        <span class="disclaimer-version">猫猫网课助手 v2.4.0</span>
+        <span class="disclaimer-version">猫猫网课助手 v2.6.0</span>
       </div>
       <h2>使用前请阅读免责声明</h2>
       <p class="disclaimer-sub">请仔细阅读以下内容。阅读 5 秒后，勾选「我已阅读并同意」并点击同意，才能使用本程序。</p>
@@ -351,13 +519,32 @@
     <div class="modal-card update-notice-card">
       <div class="disclaimer-head">
         <span class="disclaimer-badge">更新公告</span>
-        <span class="disclaimer-version" id="updateNoticeVersion">猫猫网课助手 v2.4.0</span>
+        <span class="disclaimer-version" id="updateNoticeVersion">猫猫网课助手 v2.6.0</span>
       </div>
-      <h2 id="updateNoticeTitle">已更新到 v2.4.0</h2>
+      <h2 id="updateNoticeTitle">已更新到 v2.6.0</h2>
       <p class="disclaimer-sub" id="updateNoticeMeta">本次更新内容</p>
       <div class="update-notice-body" id="updateNoticeBody"></div>
       <div class="actions">
         <button class="btn primary" id="updateNoticeOk" type="button">我知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal login-qr-modal" id="loginQrModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="loginQrTitle">
+    <div class="modal-card login-qr-card">
+      <div class="disclaimer-head">
+        <span class="disclaimer-badge">智慧职教</span>
+        <button class="about-close" id="loginQrClose" aria-label="取消登录" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <h2 id="loginQrTitle">扫码登录智慧职教</h2>
+      <p class="disclaimer-sub" id="loginQrHint">正在静默获取登录二维码…</p>
+      <div class="login-qr-frame" id="loginQrFrame">
+        <img id="loginQrImage" alt="智慧职教登录二维码" hidden>
+        <div class="login-qr-loading" id="loginQrLoading">正在获取二维码…</div>
+      </div>
+      <p class="login-qr-tip">请使用微信或「智慧职教+」APP扫码登录（APP需 V2.2.2 及以上版本）</p>
+      <div class="actions">
+        <button class="btn ghost" id="loginQrCancel" type="button">取消登录</button>
       </div>
     </div>
   </div>
@@ -426,6 +613,32 @@
           <div class="ai-list" id="aiExtList"></div>
         </section>
 
+        <section class="ext-view" id="extViewAiAdd" data-view="aiAdd">
+          <div class="ai-kind-tabs ext-stagger" id="aiKindTabs" role="tablist" aria-label="模型类型">
+            <button type="button" class="active" data-kind="chat" role="tab" aria-selected="true"><strong>答题模型</strong><span>对话 / 视觉答题</span></button>
+            <button type="button" data-kind="tts" role="tab" aria-selected="false"><strong>语音模型</strong><span>TTS 语音合成</span></button>
+          </div>
+          <div class="ai-add-toolbar ext-stagger">
+            <label class="ai-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="text" id="aiAddSearch" placeholder="搜索模型、厂商或 API 地址" spellcheck="false" autocomplete="off" aria-label="搜索模型">
+            </label>
+          </div>
+          <div class="ai-region-tabs ext-stagger" id="aiRegionTabs" role="tablist" aria-label="模型分类">
+            <button type="button" class="active" data-region="all" role="tab" aria-selected="true">全部</button>
+            <button type="button" data-region="cn" role="tab" aria-selected="false">国内</button>
+            <button type="button" data-region="global" role="tab" aria-selected="false">国外</button>
+          </div>
+          <div class="ai-preset-list" id="aiPresetList" role="listbox" aria-label="选择模型"></div>
+          <div class="ai-add-foot ext-stagger">
+            <span class="ai-add-selected" id="aiAddSelected">请选择要添加的模型</span>
+            <div class="ai-add-actions">
+              <button class="btn ghost" id="aiAddCancel" type="button">取消</button>
+              <button class="btn primary" id="aiAddNext" type="button" disabled>下一步</button>
+            </div>
+          </div>
+        </section>
+
         <section class="ext-view" id="extViewAiEditor" data-view="aiEditor">
           <form class="ai-form" id="aiEditorForm" autocomplete="off" onsubmit="return false;">
             <div class="ai-editor-head ext-stagger">
@@ -435,24 +648,50 @@
                 <span id="aiEditorHint">未识别厂商，可自定义名称</span>
               </div>
             </div>
-            <label class="ai-field ext-stagger"><span>名称</span>
-              <input type="text" id="aiNameInput" maxlength="32" placeholder="自定义模型" spellcheck="false">
-            </label>
-            <label class="ai-field ext-stagger"><span>API 地址</span>
-              <input type="url" id="aiBaseInput" spellcheck="false" placeholder="https://api.example.com/v1">
-            </label>
-            <label class="ai-field ext-stagger"><span>API Key</span>
-              <input type="password" id="aiKeyInput" spellcheck="false" autocomplete="new-password" placeholder="sk-...">
-            </label>
-            <label class="ai-field ext-stagger"><span>模型</span>
-              <input type="text" id="aiModelInput" spellcheck="false" placeholder="例如 deepseek-chat">
-            </label>
-            <div class="ai-field ext-stagger"><span>推理强度</span>
-              <div class="ai-effort" id="aiEffortGroup" role="group" aria-label="推理强度">
-                <button type="button" data-effort="low">低</button>
-                <button type="button" data-effort="medium">中</button>
-                <button type="button" data-effort="high">高</button>
+            <div class="ai-web-notice ext-stagger" id="aiWebNotice" hidden>
+              <div class="ai-web-notice-copy">
+                <strong>免费网页版</strong>
+                <span>无需 API Key；首次使用请打开登录窗口登录官网，登录后关闭窗口即可。由浏览器自动提问，正确率不保证。</span>
               </div>
+              <button class="btn ghost btn-compact" id="aiWebLoginBtn" type="button">打开网页版登录</button>
+            </div>
+            <div class="ai-api-fields" id="aiApiFields">
+              <label class="ai-field ext-stagger"><span>名称</span>
+                <input type="text" id="aiNameInput" maxlength="32" placeholder="自定义模型" spellcheck="false">
+              </label>
+              <label class="ai-field ext-stagger"><span>API 地址</span>
+                <input type="url" id="aiBaseInput" spellcheck="false" placeholder="https://api.example.com/v1">
+              </label>
+              <label class="ai-field ext-stagger"><span>API Key</span>
+                <input type="password" id="aiKeyInput" spellcheck="false" autocomplete="new-password" placeholder="sk-...">
+              </label>
+              <div class="ai-field ext-stagger">
+                <div class="ai-field-head">
+                  <span id="aiModelLabel">模型</span>
+                  <button class="ai-detect-btn" id="aiDetectModelsBtn" type="button">自动识别（模型）</button>
+                </div>
+                <input type="text" id="aiModelInput" spellcheck="false" placeholder="例如 deepseek-chat">
+                <p class="ai-detect-status" id="aiDetectStatus" aria-live="polite"></p>
+                <div class="ai-model-chips" id="aiModelChips" role="group" aria-label="识别到的模型" hidden></div>
+              </div>
+              <label class="ai-field ext-stagger" id="aiVoiceField" hidden><span>音色</span>
+                <input type="text" id="aiVoiceInput" spellcheck="false" placeholder="alloy / nova / shimmer / voice_id">
+              </label>
+              <div class="ai-field ext-stagger" id="aiEffortField"><span>推理强度</span>
+                <div class="ai-effort" id="aiEffortGroup" role="group" aria-label="推理强度">
+                  <button type="button" data-effort="low">低</button>
+                  <button type="button" data-effort="medium">中</button>
+                  <button type="button" data-effort="high">高</button>
+                </div>
+              </div>
+            </div>
+            <div class="ai-field ext-stagger ai-prompt-field" id="aiPromptField">
+              <div class="ai-field-head">
+                <label for="aiPromptInput">提示词注入</label>
+                <button class="ai-link-btn" id="aiPromptResetBtn" type="button">恢复默认</button>
+              </div>
+              <textarea id="aiPromptInput" rows="3" maxlength="2000" spellcheck="false" placeholder="附加到答题系统提示词末尾的自定义要求"></textarea>
+              <p class="ai-field-note">附加在答题系统提示词末尾；留空则不额外注入。</p>
             </div>
             <div class="ai-actions ext-stagger">
               <button class="btn danger" id="aiRemoveBtn" type="button">移除该模型</button>
@@ -473,6 +712,18 @@
       <div class="actions">
         <button class="btn primary" id="keyConfirmBtn" type="button">确定</button>
         <button class="btn ghost" id="keyCancelBtn" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal confirm-modal" id="confirmModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-card confirm-card">
+      <span class="confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 8v5"/><circle cx="12" cy="16.5" r=".8"/><path d="M10.3 3.8 2.7 17a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z"/></svg></span>
+      <h2 id="confirmTitle">确认操作</h2>
+      <p class="confirm-desc" id="confirmDesc"></p>
+      <div class="actions confirm-actions">
+        <button class="btn ghost" id="confirmCancelBtn" type="button">取消</button>
+        <button class="btn danger" id="confirmOkBtn" type="button">确认</button>
       </div>
     </div>
   </div>

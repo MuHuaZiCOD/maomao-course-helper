@@ -2,9 +2,9 @@
   <img src="webui/assets/logo-github.png" alt="MaoMao Course Helper Logo" width="128" height="128">
 </p>
 
-<h1 align="center">MaoMao Course Helper v2.4.0</h1>
+<h1 align="center">MaoMao Course Helper v2.6.0</h1>
 
-<p align="center">Multi-module learning automation assistant · ZJY / Ulearning</p>
+<p align="center">Multi-module learning automation assistant · ZJY / Ulearning / Unipus (Legacy)</p>
 
 <p align="center">
   <a href="README.md">简体中文</a> · <a href="README.en.md"><strong>English</strong></a>
@@ -24,20 +24,20 @@
   <img alt="WebView2" src="https://img.shields.io/badge/UI-WebView2-5E5CE6?style=flat&logo=microsoftedge&logoColor=white">
   <img alt="Playwright" src="https://img.shields.io/badge/Automation-Playwright-2EAD33?style=flat&logo=playwright&logoColor=white">
   <img alt="PyInstaller" src="https://img.shields.io/badge/Package-PyInstaller-FF6B35?style=flat">
-  <img alt="Version" src="https://img.shields.io/badge/Version-v2.4.0-2F5FE0?style=flat">
+  <img alt="Version" src="https://img.shields.io/badge/Version-v2.6.0-2F5FE0?style=flat">
 </p>
 
 <p align="center">
   <a href="https://github.com/MuHuaZiCOD/maomao-course-helper/releases/latest"><strong>Download latest release</strong></a>
 </p>
 
-A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to automate courseware learning on ZJY (智慧职教) and Ulearning (优学院).
+A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to automate courseware learning on ZJY (智慧职教) and Ulearning (优学院), and supports AI-assisted answering on Unipus (U校园旧版).
 
 ---
 
 ## 1. How to Use
 
-1. Download `MaoMaoHelper-v2.4.0-win64.zip`.
+1. Download `MaoMaoHelper-v2.6.0-win64.zip`.
 2. Extract it to any folder. Avoid Chinese characters and spaces in the path.
 3. Double-click `猫猫网课助手.exe`.
 4. On first launch, the Software Notice / Disclaimer appears:
@@ -47,10 +47,10 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
    - The update notice for the current version opens next. Click "Got it" to close it;
    - After each software update, the first launch shows the update notice again;
    - The disclaimer is shown only once on first use.
-5. Choose "智慧职教" or "优学院" at the top and sign in first.
-6. Return to Overview and click "Launch browser".
-7. Select a course / chapter / courseware in the opened browser; automation takes over.
-8. Click "Stop" or close the window to stop.
+5. Choose "智慧职教", "优学院" or "U校园（旧版）" at the top and sign in or save credentials first (Unipus and Ulearning auto-answering also need an AI model configured in "AI Extensions").
+6. Open "Account" on the bottom dock: after sign-in or saving credentials, the app syncs the personal avatar, name and course cards; click a card to select the course to study.
+7. Return to Overview and click "Launch browser". The selected course opens automatically; without a selection you can still pick a course / chapter / courseware manually in the browser.
+8. The automation browser is muted by default; click "Stop" or close the window to stop.
 
 ### Window Controls
 
@@ -71,9 +71,11 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
 ### ZJY (智慧职教)
 
 - Open "Account" on the bottom dock;
-- Click "Open ZJY Login";
-- Complete sign-in in the SSO window;
-- Return to Overview and launch the browser.
+- Click "Scan to sign in to ZJY"; the app fetches the login QR code silently and shows it in a popup;
+- Scan the QR code with WeChat or the "智慧职教+" app; the session is saved, the popup closes and the login process finishes immediately;
+- The Account page shows the personal avatar, name, school / class and syncs all courses from the learning space in parallel (usually 1–2 seconds);
+- Courses appear as square cards with cover, title, class, host teacher and term; click a card to select the course;
+- Return to Overview and launch the browser; the selected course opens automatically and continues with the first unfinished module.
 
 ### After Finishing a Chapter (Auto Next Module)
 
@@ -86,17 +88,40 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
 
 - Open "Account" on the bottom dock;
 - Enter your Ulearning username and password and click "Save account";
-- Return to Overview and launch the browser; Ulearning opens and signs in automatically;
-- Credentials are stored locally in `data/ulearning_credentials.json` and never uploaded.
+- The "AI answering model" selector on the Account page chooses the model used for automatic quiz answering (shared with Unipus through complete "AI Extensions" configurations); quiz pages cannot be answered automatically until one is configured;
+- After saving, the app signs in silently once, reads the personal-center avatar and name, and syncs the course list from `courseweb.ulearning.cn` (course name / teacher / class);
+- The "Login run log" card on the Account page shows each sign-in and sync stage with timings in real time; failures show the reason directly. Syncing usually finishes in 3–6 seconds;
+- Courses appear as square cards on the Account page; click a card to select the course;
+- Credentials are stored locally in `data/ulearning_credentials.json` and never uploaded; avatar and course cache live in `data/ulearning_avatar.img` and `data/ulearning_profile_cache.json`, and the latest sync log is stored in `data/ulearning_sync.log`.
 
 ### Ulearning Automation Flow
 
 - Automatically clicks "Got it / Skip all prompts";
-- After you select a course, waits 2 seconds, handles prompts and opens "Courseware";
-- After you select a learning topic, a new tab plays videos automatically;
-- Moves to the next video once "Watched / Completed" appears;
-- On exercise pages clicks "Next page → Leave → Continue to next chapter";
-- After all topics are complete, closes the UA learning tab and keeps the course page.
+- Signs in automatically after launch; with a selected course it opens that course and "Courseware" directly, otherwise it waits for you to pick a course and then opens "Courseware";
+- On the Courseware page it detects unfinished topics / chapters (including Start / Continue Study and dropdown entries), enters and completes them one by one, then refreshes the list for the next one;
+- Videos play automatically in the learning tab and advance when "Watched / Completed" appears;
+- Exercise / quiz pages are answered automatically by the selected AI model (single choice, multiple choice, true/false, fill-in-the-blank, cloze / word bank, sorting, short answer and other types) and submitted before moving to the next page; it only falls back to skipping when no model is configured or answering fails;
+- After all unfinished topics are done, closes the learning tab and keeps the course page; topics that cannot be entered automatically are skipped.
+
+### Unipus Legacy (U校园（旧版）)
+
+- Open "Account" on the bottom dock, enter your Unipus username and password in the Unipus card and click "Save account";
+- After saving, the app signs in silently at `https://sso.unipus.cn/sso/login` and reads the avatar, name and course list from the student home page `https://u.unipus.cn/user/student`;
+- The "AI answering model" selector on the Account page chooses the model used for answering: configure API base, API key and model in gear menu → "Extensions" → "AI Extensions" first; launching stays disabled until a complete model is selected;
+- The Account page also includes "Speech synthesis (speaking questions)": speaking questions prefer the original audio from the page injected as microphone input; when original audio is unavailable it falls back to "Local speech" (Windows English system voice, free) or "AI TTS" (OpenAI-compatible /audio/speech endpoint with API base, API key, model and voice); AI failures fall back to local speech automatically;
+- Course cards show class, activation status and group (on-campus / self-study); click a card to select the course;
+- The "Login run log" card shows sign-in, student home reading, avatar download, browser shutdown and sync results in real time;
+- Credentials are stored locally in `data/unipus_credentials.json`; avatar and course cache live in `data/unipus_avatar.img` and `data/unipus_profile_cache.json`; the latest sync log is in `data/unipus_sync.log` and the selected course in `data/unipus_selected_course.json`.
+
+### Unipus Legacy Automation
+
+- After launch it signs in automatically, opens the selected course catalog, clicks "Continue study" to enter the learning page; without a selection you can enter it manually in the browser;
+- It walks through top tabs, secondary tasks (such as Reading Out / Getting the Message / Using the Right Word under Exercises) and sidebar nodes, completing every question in order;
+- It recognizes single-choice, multiple-choice, fill-in-the-blank, dropdown selection, drag-and-drop word bank, drag matching / ordering and translation / rewriting questions, collects the section's courseware text and images (articles, reading materials, question pictures) and sends them to the selected AI extension model; multimodal API models can read images directly, while the API falls back to text-only courseware when images are unsupported;
+- Speaking questions (such as vocabulary cards under Words and Expressions) prefer the original audio from the page (word card audio / oral question audio), injected as the browser microphone input, and let the page's native recording and scoring flow complete the answer; when original audio is unavailable it falls back to local / AI speech synthesis; scores below 70 are re-answered automatically (up to 3 attempts);
+- It clicks "Submit / Submit answers / Next question", handles confirmation dialogs and moves to the next question or the next tutorial tab / sidebar node;
+- Supports dropdown selection and mouse drag-and-drop questions (word bank fill-in, drag matching / ordering); automation uses human-like pacing and detects platform rate-limit notices ("too frequent / try again later / rate limited") to pause and retry automatically;
+- AI calls support OpenAI-compatible APIs, Anthropic and Gemini; you can switch models in "AI Extensions" at any time.
 
 > If Windows shows "Windows protected your PC", click "More info" → "Run anyway".
 >
@@ -123,7 +148,11 @@ Entry: gear menu (top right) → "Extensions". The window has two entries: "Brow
 - Click an entry to edit: name, API base, API key, model and reasoning effort (Low / Medium / High); "Remove model" next to "Save" deletes it;
 - Mainstream providers are recognized automatically by API domain; when recognized, the entry name and icon switch to the provider and the name is locked; otherwise a custom name can be used;
 - Extension format is documented in `AI_Extensions/README.md`; `AI_Extensions/custom-model.json` is an example — copy it to `data/AI_Extensions/` to see it in the UI;
-- Recognized providers: OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Qwen, Kimi (Moonshot), Zhipu GLM, Doubao / Volcengine Ark, Tencent Hunyuan, Baidu ERNIE, iFlytek Spark, MiniMax, SiliconFlow, OpenRouter, Azure OpenAI, Groq, xAI, Mistral, Ollama (local).
+- Recognized providers: OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Qwen, Kimi (Moonshot), Zhipu GLM, Doubao / Volcengine Ark, Tencent Hunyuan, Baidu ERNIE, iFlytek Spark, MiniMax, SiliconFlow, OpenRouter, Azure OpenAI, Groq, xAI, Mistral, Ollama (local);
+- The Unipus and Ulearning "AI answering model" selectors read these complete configurations (API base, API key and model are all required before a model is ready); the state API never returns the API key;
+- Clicking "Add extension" first opens a model picker grouped into Domestic / Global with search; choosing a model prefills the API base and default model, and the API base stays editable in the editor with automatic provider detection by domain;
+- The "Auto-detect (model)" button next to the model field uses the current API base and API key to read the available model list; click a detected model to fill it in;
+- "Prompt injection" is supported: the default is "仅需给我提供题目和答案即可，不需要有任何与题目无关的词语出现在输出里" and it is appended to the answering system prompt; leave it empty to disable injection;
 
 ## 3. Check for Updates
 
@@ -143,6 +172,7 @@ The app checks GitHub for the latest version on startup, or click "Check for upd
 
 - ZJY requires SSO login first;
 - Ulearning requires saved credentials first;
+- Unipus requires saved credentials and a complete AI answering model first;
 - Check each module after switching.
 
 **SmartScreen warning?**
@@ -163,7 +193,7 @@ Make sure `data/ulearning_credentials.json` exists; after clearing credentials, 
 
 **Ulearning does not play automatically?**
 
-Make sure a learning topic is selected and `ua.ulearning.cn/learnCourse/learnCourse.html` is open.
+Make sure credentials are saved and course cards are synced. With a selected course the app opens "Courseware" and enters unfinished topics automatically; without a selection, pick a course in the browser first. Topics that cannot be entered automatically are skipped while the app continues with the others.
 
 **Video does not advance after finishing?**
 

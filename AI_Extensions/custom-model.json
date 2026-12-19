@@ -4,10 +4,12 @@
   "id": "custom-model",
   "name": "自定义模型",
   "vendor": "",
+  "provider_type": "api",
   "api_base": "",
   "api_key": "",
   "model": "",
   "reasoning_effort": "medium",
+  "custom_prompt": "仅需给我提供题目和答案即可，不需要有任何与题目无关的词语出现在输出里",
   "created_at": 0,
   "updated_at": 0
 }

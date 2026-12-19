@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,6 +31,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from playwright.sync_api import (
     ElementHandle,
@@ -64,6 +66,11 @@ LAST_TEXTS = {"无", "暂无", "没有", "没有了", "已学完", "已全部学
 DIALOG_TEXTS = ["继续学习", "我知道了", "知道了"]
 UMOOC_LOGIN_URL = "https://umooc.ulearning.cn/pc.html#/login"
 UMOOC_COURSE_PREFIX = "https://ua.ulearning.cn/learnCourse/learnCourse.html"
+UMOOC_COURSE_LIST_URL = "https://courseweb.ulearning.cn/ulearning/index.html#/index/courseList"
+UMOOC_PROFILE_URL = "https://courseweb.ulearning.cn/ulearning/index.html#/user/personalInfo"
+UMOOC_TEXTBOOK_URL = "https://courseweb.ulearning.cn/ulearning/index.html#/course/textbook?courseId="
+UMOOC_HOME_URL = "https://courseweb.ulearning.cn/ulearning/index.html#/index/courseList"
+DEFAULT_AI_CUSTOM_PROMPT = "仅需给我提供题目和答案即可，不需要有任何与题目无关的词语出现在输出里"
 
 # 在页面里找「下一个课件：」右边那个可点击控件。
 # 兼容真实页面结构： <div class="next">下一个课件：<a class="el-link"><span>下一节名字</span></a></div>
@@ -154,6 +161,39 @@ JS_END_MARKER = r"""
 """ % (repr(list(LAST_TEXTS)).replace("'", '"'),)
 
 # --------------------------------------------------------------------------- #
+# 在「学习空间」首页按课程名 + 班级选中课程卡片，点击「学习」进入课程
+JS_SELECT_COURSE_CARD = r"""
+(payload) => {
+  const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+  const targetName = norm(payload.name || '');
+  const targetClass = norm(payload.cls || '');
+  const cards = Array.from(document.querySelectorAll('.course_mask'));
+  let best = null, bestScore = -1;
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    const nameEl = card.querySelector('.course_name');
+    const name = norm(nameEl ? nameEl.textContent : '');
+    const text = norm(card.innerText || card.textContent || '');
+    let score = 0;
+    if (targetName && name === targetName) score += 6;
+    else if (targetName && name.includes(targetName)) score += 3;
+    if (targetClass && text.includes(targetClass)) score += 4;
+    if (score > bestScore) { bestScore = score; best = card; }
+  }
+  if (!best || bestScore <= 0) {
+    return {
+      ok: false,
+      count: cards.length,
+      names: cards.map(c => norm((c.querySelector('.course_name') || {}).textContent)).slice(0, 20)
+    };
+  }
+  const btn = best.querySelector('.course_btn') || best;
+  btn.click();
+  const pickedName = best.querySelector('.course_name');
+  return {ok: true, name: norm(pickedName ? pickedName.textContent : ''), index: cards.indexOf(best), count: cards.length};
+}
+"""
+
 # 自动选择下一个未完成模块（课程首页 spoccourseIndex）
 # --------------------------------------------------------------------------- #
 # 模块行：.list > .listItem[id$="_fm"]，进度在 [role=progressbar][aria-valuenow] 或「已学：x%」
@@ -1580,6 +1620,140 @@ def advance(page: Page, before: tuple[str, str], selectors: list[str],
 # 主流程
 # --------------------------------------------------------------------------- #
 
+def wait_for_course_cards(page: Page, timeout: float = 15.0) -> int:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if page.is_closed():
+            raise PageClosed()
+        try:
+            count = int(page.evaluate("() => document.querySelectorAll('.course_mask').length") or 0)
+        except Exception:
+            count = 0
+        if count > 0:
+            return count
+        pause(page, 0.5)
+    return 0
+
+
+def selected_course_active(page: Page, args: argparse.Namespace) -> bool:
+    target_id = str(getattr(args, "selected_course_id", "") or "").strip()
+    try:
+        state = page.evaluate("""() => {
+          let info = null;
+          try { info = JSON.parse(sessionStorage.getItem('courseInfo') || 'null'); } catch (e) {}
+          return {
+            href: location.href,
+            courseInfoId: info ? String(info.courseInfoId || info.id || '') : '',
+          };
+        }""")
+    except Exception:
+        return False
+    if not isinstance(state, dict):
+        return False
+    href = str(state.get("href") or "")
+    course_info_id = str(state.get("courseInfoId") or "")
+    if "coursePreview/spoccourse" not in href and not course_info_id:
+        return False
+    if target_id and course_info_id and course_info_id != target_id:
+        return False
+    return True
+
+
+def enter_selected_course(page: Page, args: argparse.Namespace) -> bool:
+    """在首页点击已选课程的「学习」，进入教学内容并尝试自动进入首个未完成模块。"""
+    name = str(getattr(args, "selected_course", "") or "").strip()
+    if not name:
+        return False
+    class_name = str(getattr(args, "selected_course_class", "") or "").strip()
+    log.info("准备进入已选课程：%s%s", name, f"（{class_name}）" if class_name else "")
+    try:
+        count = wait_for_course_cards(page, 15.0)
+        current = (page.url or "").split("?")[0].rstrip("/")
+        if count == 0 and current != DEFAULT_URL.rstrip("/"):
+            log.info("当前不在学习空间首页，打开首页查找已选课程…")
+            try:
+                page.goto(DEFAULT_URL, wait_until="domcontentloaded", timeout=60000)
+            except PWTimeout:
+                log.warning("打开学习空间首页超时，仍尝试查找课程卡片…")
+            apply_zoom_for_url(page, args)
+            count = wait_for_course_cards(page, 15.0)
+        if count == 0:
+            log.warning("学习空间首页未找到课程卡片，无法自动进入已选课程。")
+            return False
+
+        payload = {"name": name, "cls": class_name}
+        result = None
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            if page.is_closed():
+                raise PageClosed()
+            try:
+                result = page.evaluate(JS_SELECT_COURSE_CARD, payload)
+            except Exception:
+                result = None
+            if isinstance(result, dict) and result.get("ok"):
+                break
+            pause(page, 0.5)
+        if not (isinstance(result, dict) and result.get("ok")):
+            names = ""
+            if isinstance(result, dict) and result.get("names"):
+                names = "、".join(str(item) for item in result["names"][:6] if item)
+            log.warning("未在课程卡片中找到「%s」%s，将改为手动选择课程。",
+                        name, f"（当前课程：{names}）" if names else "")
+            return False
+        log.info("已点击课程「%s」的「学习」按钮。", result.get("name") or name)
+
+        entered = False
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            if page.is_closed():
+                raise PageClosed()
+            if selected_course_active(page, args):
+                entered = True
+                break
+            pause(page, 0.4)
+        if not entered:
+            log.warning("点击课程后未检测到课程页面，将改为手动选择课程。")
+            return False
+        pause(page, 1.5)
+
+        teaching_clicked = "spoccourseIndex" in (page.url or "")
+        deadline = time.time() + 15.0
+        while not teaching_clicked and time.time() < deadline:
+            if page.is_closed():
+                raise PageClosed()
+            found = find_text(page, text="教学内容", contains=False, prefer_top=True)
+            if found and click_element(page, found[1], "教学内容"):
+                teaching_clicked = True
+                break
+            pause(page, 0.5)
+        if not teaching_clicked:
+            log.warning("未能进入「教学内容」页面，将改为手动选择课程。")
+            return False
+
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            if page.is_closed():
+                raise PageClosed()
+            if "spoccourseIndex" in (page.url or ""):
+                break
+            pause(page, 0.4)
+        apply_zoom_for_url(page, args)
+        pause(page, 1.5)
+
+        picked = auto_start_next_module(page, args)
+        if picked:
+            log.info("已进入已选课程的下一模块课件：%s", picked)
+        else:
+            log.info("已进入已选课程「%s」，等待手动选择模块/课件。", name)
+        return True
+    except PageClosed:
+        raise
+    except Exception as exc:
+        log.warning("自动进入已选课程失败：%s", exc)
+        return False
+
+
 def prepare_session(page: Page, args: argparse.Namespace) -> None:
     """等待用户在浏览器里选择课程；进入课件页后返回。"""
     log.info("请在浏览器里选择要学习的课程；进入课件后脚本会自动接管。")
@@ -2220,6 +2394,54 @@ def configure_extension(context, speed: float, wait_seconds: float = 8.0) -> boo
     return False
 
 
+def apply_session_cookies(context, cookies_file: Optional[str]) -> int:
+    """把登录助手导出的 Cookie 注入自动化浏览器（包含会话 Cookie）。"""
+    if not cookies_file:
+        return 0
+    path = Path(cookies_file).expanduser()
+    if not path.is_file():
+        return 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        log.warning("读取登录 Cookie 文件失败：%s", exc)
+        return 0
+    if not isinstance(raw, list) or not raw:
+        return 0
+    cookies: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        domain = str(item.get("domain") or "").strip()
+        if not name or not domain:
+            continue
+        cookie = {
+            "name": name,
+            "value": str(item.get("value") or ""),
+            "domain": domain,
+            "path": str(item.get("path") or "/") or "/",
+            "httpOnly": bool(item.get("httpOnly")),
+            "secure": bool(item.get("secure")),
+        }
+        try:
+            expires = float(item.get("expires"))
+            if expires > 0:
+                cookie["expires"] = expires
+        except (TypeError, ValueError):
+            pass
+        cookies.append(cookie)
+    if not cookies:
+        return 0
+    try:
+        context.add_cookies(cookies)
+        log.info("已注入本机保存的登录 Cookie（%d 个）。", len(cookies))
+        return len(cookies)
+    except Exception as exc:
+        log.warning("注入登录 Cookie 失败：%s", exc)
+        return 0
+
+
 def launch_context(playwright, args: argparse.Namespace,
                    extension_dirs: Optional[list[Path]] = None):
     profile = Path(args.profile).expanduser().resolve()
@@ -2229,6 +2451,7 @@ def launch_context(playwright, args: argparse.Namespace,
         "--autoplay-policy=no-user-gesture-required",
         "--disable-blink-features=AutomationControlled",
         "--start-maximized",
+        "--mute-audio",
     ]
     dirs = [Path(item).resolve() for item in (extension_dirs or [])
             if (Path(item) / "manifest.json").is_file()]
@@ -2260,12 +2483,17 @@ def launch_context(playwright, args: argparse.Namespace,
     context.add_init_script(
         "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
     )
+    apply_session_cookies(context, getattr(args, "session_cookies_file", None))
     return context
 
 
 def _run(args: argparse.Namespace) -> int:
-    if getattr(args, "platform", "zjy") == "umooc":
+    platform = getattr(args, "platform", "zjy")
+    if platform == "umooc":
         return _umooc_run(args)
+    if platform == "unipus":
+        import unipus_auto
+        return unipus_auto.run(args)
     extension_dirs = resolve_extensions(args)
     if extension_dirs:
         log.info("加载扩展（%d 个）：%s", len(extension_dirs),
@@ -2319,6 +2547,10 @@ def _session(context, args: argparse.Namespace, extension_dirs: list[Path]) -> i
     if extension_dirs:
         page.wait_for_timeout(800)
         configure_extension(context, args.rate)
+
+    if getattr(args, "selected_course", ""):
+        if not enter_selected_course(page, args):
+            log.warning("未能自动进入已选课程「%s」，请在浏览器中手动选择课程。", args.selected_course)
 
     if not args.headless:
         log.info("请在浏览器里登录并选择课程；登录状态已保存在本机。")
@@ -2390,6 +2622,24 @@ def load_umooc_credentials(path: str | Path) -> Optional[dict]:
     if not username or not password:
         return None
     return {"username": username, "password": password}
+
+
+def _umooc_stage(log_sink, message: str, level: str = "info") -> None:
+    """输出优学院同步阶段日志，并同步给页面运行日志。"""
+    text = str(message)
+    if level == "error":
+        log.error("%s", text)
+    elif level == "warning":
+        log.warning("%s", text)
+    elif level == "debug":
+        log.debug("%s", text)
+    else:
+        log.info("%s", text)
+    if log_sink is not None:
+        try:
+            log_sink(text)
+        except Exception:
+            pass
 
 
 def _umooc_js_click_text(page: Page, texts: list[str], exact: bool = False,
@@ -2525,42 +2775,66 @@ def _umooc_page_inputs(page: Page):
             continue
 
 
-def _umooc_login(page: Page, args: argparse.Namespace) -> bool:
+def _umooc_login(page: Page, args: argparse.Namespace, error_out: Optional[dict] = None,
+                 log_sink=None) -> bool:
     creds = load_umooc_credentials(args.credentials_file) if args.credentials_file else None
     if not creds:
         log.error("未找到优学院账号密码，请先在程序「账号」里保存。")
+        if error_out is not None:
+            error_out["error"] = "未找到优学院账号密码，请先保存账号密码"
         return False
 
     login_url = getattr(args, "url", "") or UMOOC_LOGIN_URL
-    log.info("打开优学院登录页：%s", login_url)
+    login_started = time.time()
+    _umooc_stage(log_sink, "打开优学院登录页…")
     try:
         page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
     except Exception as exc:
         log.error("打开优学院登录页失败：%s", exc)
+        _umooc_stage(log_sink, "打开登录页失败，请检查网络", "error")
+        if error_out is not None:
+            error_out["error"] = "无法打开优学院登录页，请检查网络"
         return False
-    pause(page, 2.0)
+    _umooc_stage(log_sink, f"登录页加载完成（{time.time() - login_started:.1f}s）")
     _umooc_prompt(page)
 
+    # 等登录表单出现：就绪就立即继续，不再固定空等
+    form_started = time.time()
     username_input = None
     password_input = None
-    for item, kind, placeholder in _umooc_page_inputs(page):
-        if kind == "password" and password_input is None:
-            password_input = item
-        elif kind != "password" and username_input is None and (
-                any(word in placeholder for word in ("用户名", "手机", "邮箱", "账号", "帐号"))
-                or "password" not in placeholder.lower()):
-            username_input = item
+    while True:
+        for item, kind, placeholder in _umooc_page_inputs(page):
+            if kind == "password" and password_input is None:
+                password_input = item
+            elif kind != "password" and username_input is None and (
+                    any(word in placeholder for word in ("用户名", "手机", "邮箱", "账号", "帐号"))
+                    or "password" not in placeholder.lower()):
+                username_input = item
+        if username_input is not None and password_input is not None:
+            break
+        if time.time() - form_started > 8.0:
+            break
+        pause(page, 0.25)
 
     if username_input is None or password_input is None:
+        _umooc_prompt(page)
         log.info("登录页没有找到账号密码输入框，可能已经登录，继续。")
+        _umooc_stage(log_sink, "未找到账号密码输入框，可能已处于登录状态")
+        if error_out is not None:
+            error_out.pop("error", None)
         return True
+    _umooc_stage(log_sink, f"登录表单已就绪（{time.time() - login_started:.1f}s），正在填写…")
 
     try:
         username_input.fill(creds["username"])
         password_input.fill(creds["password"])
-        log.info("已填入优学院账号（%s），点击登录…", creds["username"])
+        log.info("已填入优学院账号密码，准备点击登录。")
+        _umooc_stage(log_sink, "已填入账号密码")
     except Exception as exc:
         log.error("填写优学院账号失败：%s", exc)
+        _umooc_stage(log_sink, "填写账号密码失败", "error")
+        if error_out is not None:
+            error_out["error"] = "填写优学院账号失败"
         return False
 
     clicked = ""
@@ -2584,8 +2858,13 @@ def _umooc_login(page: Page, args: argparse.Namespace) -> bool:
         clicked = _umooc_js_click_text(page, ["登录"], exact=False)
     if clicked:
         log.info("已点击「%s」。", clicked)
+        _umooc_stage(log_sink, f"已点击「{clicked}」，等待登录结果…")
+    else:
+        _umooc_stage(log_sink, "未找到登录按钮，继续等待页面跳转…")
 
     deadline = time.time() + 60
+    clicked_at = time.time()
+    last_note = 0.0
     last_error = ""
     while time.time() < deadline:
         _umooc_prompt(page)
@@ -2611,18 +2890,738 @@ def _umooc_login(page: Page, args: argparse.Namespace) -> bool:
             password_visible = True
         if not password_visible or ("login" not in current_url.lower() and current_url):
             log.info("优学院登录成功：%s", current_url)
-            pause(page, 1.5)
+            _umooc_stage(log_sink, f"登录成功（{time.time() - login_started:.1f}s）")
+            pause(page, 0.4)
             _umooc_prompt(page)
             return True
-        pause(page, 1.0)
+        waited = time.time() - clicked_at
+        if waited - last_note >= 5.0:
+            last_note = waited
+            _umooc_stage(log_sink, f"等待登录结果（已等待 {waited:.0f}s）…")
+        pause(page, 0.4)
 
     if last_error:
         log.error("优学院登录失败：%s（请检查账号密码）", last_error)
+        _umooc_stage(log_sink, f"登录失败：{last_error}，请检查账号密码", "error")
+        if error_out is not None:
+            error_out["error"] = f"登录失败：{last_error}，请检查账号密码"
         notify_message(args, f"优学院登录失败：{last_error}\n\n请到程序「账号」里检查账号密码后重新启动。",
                        "猫猫网课助手 - 优学院登录")
     else:
         log.error("优学院登录超时，请检查账号密码或网络。")
+        _umooc_stage(log_sink, f"登录超时（已等待 {time.time() - login_started:.0f}s），请检查账号密码或网络", "error")
+        if error_out is not None:
+            error_out["error"] = "登录超时，请检查账号密码或网络"
     return False
+
+
+UMOOC_FETCH_COURSES_JS = r"""
+async () => {
+  const base = (typeof API_SERVER_HOST !== 'undefined' && API_SERVER_HOST) ? API_SERVER_HOST : 'https://courseapi.ulearning.cn';
+  const rows = [];
+  const seen = new Set();
+  let total = 0;
+  let auth = '';
+  try {
+    if (typeof getCookie === 'function') auth = getCookie('AUTHORIZATION') || '';
+  } catch (e) {}
+  if (!auth && window.Authorization) auth = String(window.Authorization);
+  const baseHeaders = {'Accept': 'application/json, text/javascript, */*; q=0.01'};
+  if (auth) baseHeaders['Authorization'] = auth;
+  for (let pn = 1; pn <= 30; pn++) {
+    const url = base + '/courses/students?keyword=&publishStatus=1&type=1&pn=' + pn + '&ps=50&lang=zh';
+    let res;
+    try {
+      res = await fetch(url, {credentials: 'include', headers: baseHeaders});
+    } catch (e) {
+      return {ok: false, error: 'network', rows: rows, total: total};
+    }
+    if (!res.ok) return {ok: false, error: 'http ' + res.status, rows: rows, total: total};
+    let data;
+    try {
+      data = await res.json();
+    } catch (e) {
+      return {ok: false, error: 'json', rows: rows, total: total};
+    }
+    let list = [];
+    if (Array.isArray(data)) list = data;
+    else if (data && typeof data === 'object') {
+      list = data.courseList || data.rows || (data.data && (data.data.courseList || data.data.rows || data.data)) || [];
+    }
+    if (!Array.isArray(list)) list = [];
+    if (data && typeof data === 'object' && typeof data.total !== 'undefined') {
+      total = Number(data.total) || total;
+    }
+    let added = 0;
+    for (const row of list) {
+      const id = String((row && (row.id || row.courseId || row.ocId)) || '');
+      const key = id || JSON.stringify(row).slice(0, 120);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(row);
+      added++;
+    }
+    if (!list.length || added === 0) break;
+    if (total && rows.length >= total) break;
+    if (!total && list.length < 50) break;
+  }
+  return {ok: true, rows: rows, total: total};
+}
+"""
+
+UMOOC_COURSE_DOM_JS = r"""
+() => {
+  const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+  const visible = el => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && s.display !== 'none' && s.visibility !== 'hidden';
+  };
+  const pickText = (card, prefixes, classes) => {
+    const nodes = Array.from(card.querySelectorAll(classes));
+    for (const el of nodes) {
+      const t = norm(el.innerText || el.textContent);
+      for (const pre of prefixes) {
+        if (t.indexOf(pre) === 0) return norm(t.slice(pre.length));
+      }
+    }
+    return '';
+  };
+  const percent = (card) => {
+    const nodes = Array.from(card.querySelectorAll('.learning-progress span, .course-info span'));
+    for (const el of nodes) {
+      const m = norm(el.innerText || el.textContent).match(/(\d+(?:\.\d+)?)\s*%/);
+      if (m) return Number(m[1]);
+    }
+    return null;
+  };
+  return Array.from(document.querySelectorAll('.course-item')).filter(visible).map((card) => {
+    const idAttr = card.id || '';
+    const id = idAttr.indexOf('courseCard') === 0 ? idAttr.slice('courseCard'.length) : '';
+    const titleEl = card.querySelector('.title, .course-name, h3');
+    const img = card.querySelector('.course-cover img.cover, .cover-wrapper img.cover, img.cover, img');
+    let teacher = pickText(card, ['教师：', '教师:', '讲师：', '讲师:'], '.student-num, .learning-progress, .course-info div');
+    let className = pickText(card, ['班级：', '班级:'], '.learning-progress, .student-num, .course-info div');
+    let fallbackClass = '';
+    const progEl = card.querySelector('.learning-progress');
+    if (!className && progEl) {
+      const t = norm(progEl.innerText || progEl.textContent);
+      if (t && t.indexOf('%') === -1 && t.indexOf('班级') === -1) fallbackClass = t;
+    }
+    const org = pickText(card, ['学校：', '学校:', '机构：', '机构:'], '.student-num, .course-info div');
+    return {
+      id: id,
+      name: titleEl ? norm(titleEl.innerText || titleEl.textContent) : '',
+      cover: img ? (img.currentSrc || img.src || '') : '',
+      teacher: teacher,
+      class_name: className || fallbackClass,
+      org_name: org,
+      progress: percent(card),
+      text: norm(card.innerText || '').slice(0, 300),
+    };
+  });
+}
+"""
+
+UMOOC_USER_BASIC_JS = r"""
+() => {
+  const out = {};
+  try {
+    if (typeof getCookie === 'function') {
+      const raw = getCookie('USER_INFO');
+      if (raw) out.info = JSON.parse(raw);
+    }
+  } catch (e) {}
+  const nameEl = document.querySelector('.user-menu-component .user-info .name, .user-control .user-info .name, .user-info .name');
+  const img = document.querySelector('.user-menu-component .user-info img.avator, .user-control .user-info img.avator, .user-info img.avator, .user-info img.avatar');
+  out.menuName = nameEl ? (nameEl.textContent || '').trim() : '';
+  out.menuAvatar = img ? (img.currentSrc || img.src || '') : '';
+  return out;
+}
+"""
+
+UMOOC_PERSONAL_CENTER_JS = r"""
+() => {
+  const img = document.querySelector('.user-page img.avatar, .avatar-container img.avatar, img.avatar');
+  const input = document.querySelector('input[name="name"]');
+  return {
+    url: location.href,
+    img: img ? (img.currentSrc || img.src || '') : '',
+    name: input ? String(input.value || '').trim() : '',
+    hasPassword: !!document.querySelector('input[type="password"]'),
+    text: (document.body ? document.body.innerText : '').slice(0, 300),
+  };
+}
+"""
+
+
+def _umooc_first(*values) -> str:
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def _strip_url_query(url: str) -> str:
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except Exception:
+        return text.split("?")[0].split("#")[0]
+
+
+def _absolute_umooc_url(url: str) -> str:
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if text.startswith("//"):
+        return "https:" + text
+    if text.startswith("http://"):
+        return "https://" + text[7:]
+    if text.startswith("https://"):
+        return text
+    if text.startswith("/"):
+        return "https://courseweb.ulearning.cn" + text
+    return "https://courseweb.ulearning.cn/" + text
+
+
+def _absolute_umooc_cover(url: str) -> str:
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if text.startswith("http://") or text.startswith("https://") or text.startswith("//"):
+        return _absolute_umooc_url(text)
+    return "https://leicloud.ulearning.cn/" + text.lstrip("/")
+
+
+def _parse_progress_int(value) -> int:
+    if isinstance(value, (int, float)):
+        try:
+            return max(0, min(100, int(round(float(value)))))
+        except Exception:
+            return 0
+    text = str(value or "")
+    m = re.search(r"(\d+(?:\.\d+)?)", text)
+    if not m:
+        return 0
+    try:
+        return max(0, min(100, int(round(float(m.group(1))))))
+    except Exception:
+        return 0
+
+
+def decode_umooc_text(value) -> str:
+    """还原优学院 Cookie / 接口里旧式 %uXXXX 或 URL 编码的中文。"""
+    text = str(value or "").strip()
+    if not text or "%" not in text:
+        return text
+    for _ in range(2):
+        if "%u" in text or "%U" in text:
+            text = re.sub(r"%[uU]([0-9a-fA-F]{4})",
+                          lambda m: chr(int(m.group(1), 16)), text)
+            try:
+                text = text.encode("utf-16", "surrogatepass").decode("utf-16")
+            except Exception:
+                pass
+        if "%" not in text:
+            break
+        try:
+            decoded = unquote(text)
+        except Exception:
+            decoded = text
+        if decoded == text:
+            break
+        text = decoded
+    return text.strip()
+
+
+def _normalize_umooc_course(raw: dict, dom: Optional[dict] = None, index: int = 0) -> Optional[dict]:
+    raw = raw if isinstance(raw, dict) else {}
+    dom = dom if isinstance(dom, dict) else {}
+    cid = _umooc_first(raw.get("id"), raw.get("courseId"), raw.get("ocId"), dom.get("id"))
+    name = decode_umooc_text(_umooc_first(raw.get("name"), raw.get("courseName"),
+                                          raw.get("title"), dom.get("name")))
+    if not cid and not name:
+        return None
+    teacher = decode_umooc_text(_umooc_first(raw.get("teacherName"), raw.get("teacher"),
+                                             raw.get("teachers"), dom.get("teacher")))
+    class_name = _umooc_first(raw.get("className"), raw.get("classNames"), raw.get("class_name"),
+                              dom.get("class_name"))
+    if not class_name:
+        class_name = _umooc_first(raw.get("creatorOrgName"), raw.get("orgName"),
+                                  raw.get("schoolName"), raw.get("org_name"), dom.get("org_name"))
+    class_name = decode_umooc_text(class_name)
+    cover = _umooc_first(dom.get("cover"), raw.get("cover"), raw.get("coverUrl"),
+                         raw.get("img"), raw.get("imageUrl"))
+    if cover:
+        cover = _absolute_umooc_cover(cover)
+    progress = raw.get("learnProgress")
+    if progress is None:
+        progress = raw.get("progress")
+    if progress is None:
+        progress = dom.get("progress")
+    term = decode_umooc_text(_umooc_first(raw.get("termName"), raw.get("term"), raw.get("termNum")))
+    unique_id = cid or ("course-" + str(index))
+    return {
+        "id": unique_id,
+        "course_info_id": unique_id,
+        "course_id": cid or unique_id,
+        "class_id": _umooc_first(raw.get("classId")),
+        "name": name or ("课程 " + str(index + 1)),
+        "class_name": class_name,
+        "teacher": teacher,
+        "term": term,
+        "cover": cover,
+        "progress": _parse_progress_int(progress),
+    }
+
+
+def _merge_umooc_courses(api_rows: list, dom_rows: list) -> list[dict]:
+    dom_by_id: dict[str, dict] = {}
+    dom_order: list[str] = []
+    dom_only: list[dict] = []
+    for item in dom_rows or []:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("id") or "").strip()
+        if cid:
+            dom_by_id[cid] = item
+            dom_order.append(cid)
+        else:
+            dom_only.append(item)
+    courses: list[dict] = []
+    seen: set[str] = set()
+    api_by_id: dict[str, dict] = {}
+    for row in api_rows or []:
+        if not isinstance(row, dict):
+            continue
+        cid = _umooc_first(row.get("id"), row.get("courseId"), row.get("ocId"))
+        dom = dom_by_id.get(cid) if cid else None
+        item = _normalize_umooc_course(row, dom, len(courses))
+        if not item:
+            continue
+        key = item["id"]
+        if key in seen:
+            continue
+        seen.add(key)
+        api_by_id[key] = item
+        courses.append(item)
+    for item in dom_only:
+        normalized = _normalize_umooc_course({}, item, len(courses))
+        if normalized and normalized["id"] not in seen:
+            seen.add(normalized["id"])
+            courses.append(normalized)
+    if dom_order:
+        rank = {cid: idx for idx, cid in enumerate(dom_order)}
+        courses.sort(key=lambda c: (rank.get(str(c.get("id") or ""), 10 ** 6)
+                                    + (0 if str(c.get("id") or "") in api_by_id else 1000)))
+    return courses
+
+
+def _umooc_cookie_value(context, name: str) -> str:
+    try:
+        for cookie in context.cookies():
+            if cookie.get("name") == name:
+                value = str(cookie.get("value") or "")
+                if value:
+                    return unquote(value) if "%" in value else value
+    except Exception:
+        pass
+    return ""
+
+
+def _umooc_cookie_json(context, name: str) -> dict:
+    raw = _umooc_cookie_value(context, name)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {}
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    return {}
+
+
+def _umooc_fetch_courses_api(context, auth: str) -> list:
+    """用当前登录 Cookie 直接分页读取课程接口，避免依赖页面渲染。"""
+    base = "https://courseapi.ulearning.cn"
+    headers = {
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": UMOOC_COURSE_LIST_URL,
+        "Origin": "https://courseweb.ulearning.cn",
+    }
+    if auth:
+        headers["Authorization"] = auth
+    rows: list = []
+    seen: set = set()
+    total = 0
+    for pn in range(1, 31):
+        url = (f"{base}/courses/students?keyword=&publishStatus=1&type=1"
+               f"&pn={pn}&ps=50&lang=zh")
+        try:
+            resp = context.request.get(url, headers=headers, timeout=12000)
+        except Exception as exc:
+            log.debug("优学院课程接口请求失败：%s", type(exc).__name__)
+            break
+        if resp.status != 200:
+            log.debug("优学院课程接口状态码异常：%s", resp.status)
+            break
+        try:
+            data = resp.json()
+        except Exception:
+            break
+        if isinstance(data, list):
+            items = data
+        elif isinstance(data, dict):
+            items = data.get("courseList") or data.get("rows")
+            if not items and isinstance(data.get("data"), dict):
+                items = (data["data"].get("courseList") or data["data"].get("rows")
+                         or data["data"])
+            try:
+                total = int(data.get("total") or total or 0)
+            except Exception:
+                pass
+        else:
+            items = []
+        if not isinstance(items, list) or not items:
+            break
+        added = 0
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            cid = _umooc_first(row.get("id"), row.get("courseId"), row.get("ocId"))
+            key = cid or json.dumps(row, ensure_ascii=False, sort_keys=True)[:120]
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(row)
+            added += 1
+        if added == 0:
+            break
+        if total and len(rows) >= total:
+            break
+        if not total and len(items) < 50:
+            break
+    return rows
+
+
+def fast_close_browser(context, log_sink=None) -> None:
+    """尽快关闭当前 Playwright 浏览器上下文。
+
+    Windows 下 Edge 优雅关闭偶尔要 6~30 秒；这里只针对程序自己创建的无界面浏览器，
+    取到浏览器进程后强制结束进程树，再让 Playwright 收尾，不影响用户正常浏览器。
+    """
+    if os.name == "nt":
+        try:
+            browser = context.browser
+            if browser is not None:
+                cdp = browser.new_browser_cdp_session()
+                try:
+                    info = cdp.send("SystemInfo.getProcessInfo")
+                finally:
+                    try:
+                        cdp.detach()
+                    except Exception:
+                        pass
+                procs = info.get("processInfo", []) if isinstance(info, dict) else []
+                pids = [int(item.get("id")) for item in procs
+                        if str(item.get("type")) == "browser" and item.get("id")]
+                if pids:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pids[0])],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        timeout=5,
+                    )
+        except Exception as exc:
+            log.debug("优学院后台浏览器快速结束失败：%s", type(exc).__name__)
+    try:
+        context.close()
+    except Exception:
+        pass
+
+
+def capture_umooc_snapshot(profile_dir, credentials_file, log_sink=None) -> dict:
+    """静默打开优学院登录页填账号密码，读取个人中心头像/姓名与课程列表（只返回数据）。"""
+    started_total = time.time()
+    creds = load_umooc_credentials(credentials_file) if credentials_file else None
+    if not creds:
+        raise RuntimeError("未找到优学院账号密码，请先保存账号密码")
+    profile = Path(profile_dir).expanduser().resolve()
+    profile.mkdir(parents=True, exist_ok=True)
+    args = argparse.Namespace(
+        url=UMOOC_LOGIN_URL,
+        credentials_file=str(credentials_file),
+        headless=True,
+        no_notify=True,
+    )
+    captured = {"rows": [], "total": 0}
+
+    _umooc_stage(log_sink, "启动后台浏览器…")
+    with sync_playwright() as playwright:
+        launch_started = time.time()
+        context = playwright.chromium.launch_persistent_context(
+            str(profile),
+            channel="msedge",
+            headless=True,
+            viewport={"width": 1366, "height": 900},
+            args=["--disable-blink-features=AutomationControlled", "--mute-audio"],
+            ignore_default_args=["--enable-automation"],
+        )
+        _umooc_stage(log_sink, f"后台浏览器已启动（{time.time() - launch_started:.1f}s）")
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+        )
+        clear_started = time.time()
+        try:
+            context.clear_cookies()
+        except Exception:
+            pass
+        _umooc_stage(log_sink, f"已清理旧会话（{time.time() - clear_started:.1f}s）")
+        page = context.pages[0] if context.pages else context.new_page()
+
+        def _accept_dialog(dialog):
+            try:
+                dialog.accept()
+            except Exception:
+                pass
+
+        page.on("dialog", _accept_dialog)
+        try:
+            context.on("page", lambda p: p.on("dialog", _accept_dialog))
+        except Exception:
+            pass
+
+        def _on_response(resp):
+            try:
+                if "/courses/students" in resp.url and resp.status == 200:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        rows = data.get("courseList")
+                        if isinstance(rows, list) and rows:
+                            captured["rows"] = rows
+                        try:
+                            captured["total"] = int(data.get("total") or captured["total"] or 0)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
+        page.on("response", _on_response)
+        closed = {"done": False}
+        try:
+            login_error: dict = {}
+            if not _umooc_login(page, args, error_out=login_error, log_sink=log_sink):
+                raise RuntimeError(login_error.get("error") or "优学院登录失败，请检查账号或密码")
+            log.info("优学院静默登录成功，正在读取个人中心与课程列表…")
+            _umooc_stage(log_sink, "开始读取课程列表与个人中心资料…")
+
+            # 登录后先取 Cookie 里的账户信息（姓名/头像/学校），作为个人中心资料的兜底
+            auth_token = _umooc_cookie_value(context, "AUTHORIZATION")
+            cookie_info = _umooc_cookie_json(context, "USER_INFO")
+
+            _umooc_stage(log_sink, "打开课程列表页面…")
+            list_started = time.time()
+            try:
+                page.goto(UMOOC_COURSE_LIST_URL, wait_until="domcontentloaded", timeout=45000)
+            except Exception as exc:
+                log.debug("打开优学院课程列表失败：%s", exc)
+                _umooc_stage(log_sink, f"打开课程列表页面较慢或失败（{time.time() - list_started:.1f}s）", "warning")
+            else:
+                _umooc_stage(log_sink, f"课程列表页面已打开（{time.time() - list_started:.1f}s）")
+
+            # 优先用带鉴权的接口直接分页读取课程，不依赖页面是否渲染出卡片
+            api_started = time.time()
+            api_rows: list[dict] = []
+            if not auth_token:
+                auth_token = _umooc_cookie_value(context, "AUTHORIZATION")
+            if auth_token:
+                api_rows = _umooc_fetch_courses_api(context, auth_token)
+                _umooc_stage(log_sink, f"课程接口读取：{len(api_rows)} 门（{time.time() - api_started:.1f}s）")
+            else:
+                _umooc_stage(log_sink, "未读取到登录令牌，改用页面接口读取课程…", "warning")
+
+            # 页面 DOM / 网络响应只用于补充封面与排序；接口成功时最多等 2.5 秒
+            dom_rows: list[dict] = []
+            started = time.time()
+            max_wait = 2.5 if api_rows else 10.0
+            deadline = started + max_wait
+            wait_note = 0.0
+            while time.time() < deadline:
+                _umooc_prompt(page)
+                try:
+                    dom_rows = page.evaluate(UMOOC_COURSE_DOM_JS) or []
+                except Exception:
+                    dom_rows = []
+                if dom_rows:
+                    break
+                if not api_rows and captured["rows"]:
+                    break
+                if not api_rows:
+                    try:
+                        body_text = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+                    except Exception:
+                        body_text = ""
+                    if body_text and any(word in body_text for word in ("暂无", "还没有", "没有课程", "暂无课程", "未找到课程")):
+                        break
+                    if time.time() - started > 3 and "登录" in body_text and ("密码" in body_text or "扫码" in body_text) \
+                            and "课程" not in body_text:
+                        raise RuntimeError("优学院登录状态未保持，请重试")
+                    waited = time.time() - started
+                    if waited - wait_note >= 5.0:
+                        wait_note = waited
+                        _umooc_stage(log_sink, f"等待课程卡片加载（已等待 {waited:.0f}s）…")
+                pause(page, 0.4)
+            _umooc_stage(log_sink, f"课程页扫描：卡片 {len(dom_rows)} 个，捕获接口 {len(captured['rows'])} 条（{time.time() - started:.1f}s）")
+
+            if not api_rows:
+                api_started = time.time()
+                try:
+                    fetched = page.evaluate(UMOOC_FETCH_COURSES_JS)
+                    if isinstance(fetched, dict) and isinstance(fetched.get("rows"), list):
+                        api_rows = fetched["rows"]
+                except Exception as exc:
+                    log.debug("读取优学院课程接口失败：%s", exc)
+                if not api_rows and captured["rows"]:
+                    api_rows = captured["rows"]
+                _umooc_stage(log_sink, f"页面接口读取：{len(api_rows)} 门（{time.time() - api_started:.1f}s）")
+            elif not dom_rows:
+                try:
+                    dom_rows = page.evaluate(UMOOC_COURSE_DOM_JS) or []
+                except Exception:
+                    pass
+            courses = _merge_umooc_courses(api_rows, dom_rows if isinstance(dom_rows, list) else [])
+            _umooc_stage(log_sink, f"课程列表整理完成：共 {len(courses)} 门")
+
+            user_basic: dict = {}
+            try:
+                user_basic = page.evaluate(UMOOC_USER_BASIC_JS) or {}
+            except Exception:
+                user_basic = {}
+            info = user_basic.get("info") if isinstance(user_basic.get("info"), dict) else {}
+            base_name = decode_umooc_text(_umooc_first(
+                cookie_info.get("name"), cookie_info.get("realName"), cookie_info.get("userName"),
+                cookie_info.get("loginName"),
+                user_basic.get("menuName"),
+                info.get("name"), info.get("realName"), info.get("loginName"),
+            ))
+            base_avatar = _umooc_first(
+                cookie_info.get("avatar"), cookie_info.get("headimage"), cookie_info.get("headImage"),
+                cookie_info.get("avatarUrl"), cookie_info.get("img"),
+                user_basic.get("menuAvatar"),
+                info.get("avatar"), info.get("headimage"),
+            )
+            if base_avatar:
+                base_avatar = _absolute_umooc_url(base_avatar)
+
+            pc_info: dict = {}
+            _umooc_stage(log_sink, "读取个人中心姓名与头像…")
+            profile_started = time.time()
+            try:
+                page.goto(UMOOC_PROFILE_URL, wait_until="domcontentloaded", timeout=30000)
+            except Exception as exc:
+                log.debug("打开优学院个人中心失败：%s", exc)
+                _umooc_stage(log_sink, f"打开个人中心较慢或失败（{time.time() - profile_started:.1f}s）", "warning")
+            deadline = time.time() + 5.0
+            profile_note = 0.0
+            while time.time() < deadline:
+                _umooc_prompt(page)
+                try:
+                    pc_info = page.evaluate(UMOOC_PERSONAL_CENTER_JS) or {}
+                except Exception:
+                    pc_info = {}
+                if isinstance(pc_info, dict):
+                    if pc_info.get("name") and pc_info.get("img"):
+                        break
+                    if pc_info.get("hasPassword"):
+                        break
+                waited = time.time() - profile_started
+                if waited - profile_note >= 3.0:
+                    profile_note = waited
+                    _umooc_stage(log_sink, f"等待个人中心资料渲染（已等待 {waited:.0f}s）…")
+                pause(page, 0.3)
+            _umooc_stage(log_sink, f"个人中心资料读取完成（{time.time() - profile_started:.1f}s）")
+            if not (isinstance(pc_info, dict) and (pc_info.get("name") or pc_info.get("img"))):
+                if base_name or base_avatar:
+                    _umooc_stage(log_sink, "个人中心未读取到资料，使用账户信息兜底")
+                else:
+                    _umooc_stage(log_sink, "未读取到个人中心资料，继续使用账户信息", "warning")
+
+            name = decode_umooc_text(_umooc_first(
+                pc_info.get("name") if isinstance(pc_info, dict) else "",
+                base_name,
+            )) or creds.get("username", "")
+            avatar_src = _umooc_first(
+                pc_info.get("img") if isinstance(pc_info, dict) else "",
+                base_avatar,
+            )
+            if avatar_src:
+                avatar_src = _absolute_umooc_url(avatar_src)
+            avatar_remote = _strip_url_query(avatar_src)
+            org_name = _umooc_first(
+                cookie_info.get("orgName"), cookie_info.get("schoolName"), cookie_info.get("org_name"),
+                info.get("orgName"), info.get("schoolName"), info.get("org_name"),
+                user_basic.get("orgName"),
+            )
+            if not org_name and courses:
+                org_name = _umooc_first(api_rows[0].get("creatorOrgName") if api_rows and isinstance(api_rows[0], dict) else "")
+            org_name = decode_umooc_text(org_name)
+
+            avatar_bytes = b""
+            avatar_mime = ""
+            avatar_started = time.time()
+            if avatar_src:
+                _umooc_stage(log_sink, "下载头像…")
+                for attempt in range(2):
+                    try:
+                        resp = context.request.get(avatar_src, timeout=8000,
+                                                   headers={"Referer": "https://courseweb.ulearning.cn/"})
+                        if resp.status == 200:
+                            blob = resp.body()
+                            if blob and len(blob) <= 2 * 1024 * 1024:
+                                avatar_bytes = blob
+                                avatar_mime = str(resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                                break
+                    except Exception as exc:
+                        log.debug("读取优学院头像失败：%s", type(exc).__name__)
+                    if attempt == 0:
+                        time.sleep(0.4)
+                if avatar_bytes:
+                    _umooc_stage(log_sink, f"头像已获取（{len(avatar_bytes) // 1024} KB，{time.time() - avatar_started:.1f}s）")
+                else:
+                    _umooc_stage(log_sink, f"头像下载失败，将使用远程地址（{time.time() - avatar_started:.1f}s）", "warning")
+            close_started = time.time()
+            _umooc_stage(log_sink, "关闭后台浏览器…")
+            fast_close_browser(context, log_sink=log_sink)
+            closed["done"] = True
+            _umooc_stage(log_sink, f"后台浏览器已关闭（{time.time() - close_started:.2f}s）")
+            _umooc_stage(log_sink, f"登录数据抓取完成（总用时 {time.time() - started_total:.1f}s）")
+            return {
+                "profile": {
+                    "name": name,
+                    "avatar_remote": avatar_remote,
+                    "org_name": org_name,
+                },
+                "courses": courses,
+                "avatar_bytes": avatar_bytes,
+                "avatar_mime": avatar_mime,
+            }
+        finally:
+            if not closed["done"]:
+                close_started = time.time()
+                _umooc_stage(log_sink, "关闭后台浏览器…")
+                fast_close_browser(context, log_sink=log_sink)
+                _umooc_stage(log_sink, f"后台浏览器已关闭（{time.time() - close_started:.2f}s）")
 
 
 def _umooc_is_player(page: Page) -> bool:
@@ -3050,6 +4049,630 @@ def _umooc_skip_quiz_dialogs(context, page: Page, args: argparse.Namespace,
     return page
 
 
+UMOOC_QUIZ_SYSTEM_PROMPT = """你是一个严谨的课程答题助手。请只返回一个 JSON 对象，不要输出 Markdown 代码块或任何额外解释。
+输入会给出优学院练习页的若干题目（id、type、type_title、prompt、choices、blanks、blank_choices 等）。
+输出格式固定为：
+{"answers":[{"id":"题目id","choices":["A"],"texts":["答案1"],"truth":true,"order":["A","B"]}]}
+规则：
+1. 单选题（type=1）在 choices 中填 1 个正确选项字母；多选题（type=2）在 choices 中按字母顺序列出所有正确选项。
+2. 判断题（type=4）：正确填 truth=true，错误填 truth=false。
+3. 填空题（type=3）：在 texts 中按题目中 [[1]]、[[2]] ... 的顺序给出每个空应填的内容，保持正确的大小写、时态和单复数。
+4. 完形/选词填空（type=11/17/23）：blank_choices 按 [[1]]、[[2]] ... 的顺序列出每个空的候选项；在 choices 中按顺序给出每个空应选的选项字母（如 ["A","B"]）。
+5. 排序题（type=12）：在 order 中按正确顺序给出选项字母（如 ["A","C","B"]）。
+6. 简答/翻译/写作（type=5/9/10）：在 texts[0] 中给出完整答案。
+7. 综合题的子题会分别列出，请为每个子题 id 单独作答。
+8. 必须为每个 id 返回答案，不要遗漏；只输出一个合法 JSON 对象。"""
+
+UMOOC_TYPE_NAMES = {
+    1: "单选题", 2: "多选题", 3: "填空题", 4: "判断题", 5: "简答题",
+    6: "匹配题", 7: "阅读题", 8: "听力题", 9: "写作题", 10: "翻译题",
+    11: "完形填空", 12: "排序题", 13: "说明模块", 14: "语法模块",
+    15: "词汇模块", 16: "口语题", 17: "选词填空", 18: "附件上传题",
+    23: "完形填空", 24: "综合题",
+}
+
+JS_UMOOC_QUIZ_STATE = r"""
+() => {
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const stripHtml = (html) => {
+    try {
+      const d = document.createElement('div');
+      d.innerHTML = String(html || '');
+      return norm(d.innerText || d.textContent || '');
+    } catch (e) {
+      return norm(String(html || '').replace(/<[^>]*>/g, ' '));
+    }
+  };
+  let page = null;
+  try {
+    const vm = window.koLearnCourseViewModel || window.test || null;
+    page = vm && vm.currentPage ? vm.currentPage() : null;
+  } catch (e) { page = null; }
+  const view = document.querySelector('.page-scroller .question-view, .question-view');
+  const viewInModal = !!(view && view.closest && view.closest('.video-question-modal'));
+  function stemText(q) {
+    try {
+      const root = document.querySelector('#question' + q.id());
+      if (root) {
+        const el = root.querySelector('.question-title-html') || root.querySelector('.question-title-text');
+        if (el) {
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll('.select2-container, .custom-select').forEach(n => { if (n.parentNode) n.parentNode.removeChild(n); });
+          const blanks = clone.querySelectorAll('input.blank-input, select.cloze-input');
+          let bi = 0;
+          blanks.forEach(node => {
+            bi += 1;
+            const span = document.createElement('span');
+            span.textContent = '[[' + bi + ']]';
+            if (node.parentNode) node.parentNode.replaceChild(span, node);
+          });
+          const t = norm(clone.textContent || clone.innerText || '');
+          if (t) return t;
+        }
+      }
+    } catch (e) {}
+    return stripHtml(q && q.title ? q.title() : '');
+  }
+  function choicesOf(q) {
+    try {
+      return (q && q.choices ? q.choices() : []).map(c => ({
+        option: norm(c && c.option ? c.option() : ''),
+        text: stripHtml(c && c.title ? c.title() : '')
+      }));
+    } catch (e) { return []; }
+  }
+  function blankCount(q) {
+    try {
+      const root = document.querySelector('#question' + q.id());
+      if (root) {
+        const count = root.querySelectorAll('input.blank-input, select.cloze-input').length;
+        if (count) return count;
+      }
+    } catch (e) {}
+    try { if (q && q.blankNum) return Number(q.blankNum) || 0; } catch (e) {}
+    const matches = stemText(q).match(/\[\[\d+\]\]/g);
+    return matches ? matches.length : 0;
+  }
+  function extractQuestion(q, contextTitle) {
+    const type = Number(q && q.type ? q.type() : 0);
+    const item = {
+      id: String(q && q.id ? q.id() : ''),
+      sort: Number(q && q.sort ? q.sort() : 0) || 0,
+      type: type,
+      type_title: norm(q && q.typeTitle ? q.typeTitle() : ''),
+      prompt: stemText(q),
+      status: !!(q && q.status ? q.status() : false)
+    };
+    const choices = choicesOf(q);
+    if (choices.length) item.choices = choices;
+    if (contextTitle) item.context = contextTitle;
+    if (type === 3) {
+      item.blanks = blankCount(q);
+    } else if (type === 11 || type === 17 || type === 23) {
+      let subs = [];
+      try { subs = q.subQuestions ? q.subQuestions() : []; } catch (e) {}
+      item.blanks = subs.length || blankCount(q);
+      item.blank_choices = subs.map((sq, idx) => ({ index: idx + 1, choices: choicesOf(sq) }));
+    } else if (type === 12) {
+      item.order_choices = true;
+    } else if (type === 24) {
+      let subs = [];
+      try { subs = q.subQuestions ? q.subQuestions() : []; } catch (e) {}
+      item.sub_questions = subs.map(sq => extractQuestion(sq, stripHtml(q.title ? q.title() : '')));
+    }
+    return item;
+  }
+  const elements = [];
+  try {
+    const pes = page && page.pageElements ? page.pageElements() : [];
+    for (const pe of pes) {
+      if (!pe || !pe.type || pe.type() !== 6) continue;
+      let qs = [];
+      try { qs = pe.questions ? pe.questions() : []; } catch (e) { qs = []; }
+      const complete = !!(pe.isQuestionComplete && pe.isQuestionComplete());
+      elements.push({
+        id: String(pe.id ? pe.id() : ''),
+        complete: complete,
+        ko_ready: !!(pe.koModel && typeof pe.koModel.submitQuiz === 'function'),
+        total_score: Number(pe.getQuestionTotalScore ? pe.getQuestionTotalScore() : 0) || 0,
+        user_score: Number(pe.getQuestionUserScore ? pe.getQuestionUserScore() : 0) || 0,
+        question_count: qs.length,
+        questions: qs.map(q => extractQuestion(q))
+      });
+    }
+  } catch (e) {}
+  return {
+    has_quiz: !!(elements.length || (view && !viewInModal)),
+    has_elements: !!elements.length,
+    page_name: page && page.name ? norm(page.name()) : '',
+    content_type: page && page.contentType ? Number(page.contentType() || 0) || 0 : 0,
+    complete: elements.length > 0 && elements.every(el => el.complete),
+    elements: elements
+  };
+}
+"""
+
+JS_UMOOC_QUIZ_APPLY = r"""
+(payload) => {
+  const answers = payload && payload.answers ? payload.answers : {};
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const normOpt = s => String(s == null ? '' : s).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  function truthValue(v) {
+    if (typeof v === 'boolean') return v;
+    const s = String(v == null ? '' : v).trim().toLowerCase();
+    if (['true', 't', '1', 'yes', 'y', '对', '正确', '√'].indexOf(s) >= 0) return true;
+    if (['false', 'f', '0', 'no', 'n', '错', '错误', '×'].indexOf(s) >= 0) return false;
+    return null;
+  }
+  function answerText(ans) {
+    if (!ans || typeof ans !== 'object') return '';
+    if (Array.isArray(ans.texts) && ans.texts.length) return String(ans.texts[0] == null ? '' : ans.texts[0]);
+    if (ans.text != null) return String(ans.text);
+    if (typeof ans.answer === 'string') return ans.answer;
+    return '';
+  }
+  function answerArray(ans) {
+    if (!ans || typeof ans !== 'object') return [];
+    if (Array.isArray(ans.texts)) return ans.texts.map(x => String(x == null ? '' : x));
+    if (Array.isArray(ans.choices)) return ans.choices.map(x => String(x == null ? '' : x));
+    if (Array.isArray(ans.answer)) return ans.answer.map(x => String(x == null ? '' : x));
+    if (typeof ans.answer === 'string') return [ans.answer];
+    if (ans.text != null) return [String(ans.text)];
+    return [];
+  }
+  function applyChoice(q, ans) {
+    const choices = q.choices ? q.choices() : [];
+    if (!choices.length) return false;
+    let picks = Array.isArray(ans.choices) ? ans.choices.map(normOpt) : [];
+    if (!picks.length) picks = answerArray(ans).map(normOpt);
+    picks = picks.filter(Boolean);
+    if (!picks.length) return false;
+    const set = {};
+    picks.forEach(p => { set[p] = true; });
+    let selected = 0;
+    for (const c of choices) {
+      const opt = normOpt(c.option ? c.option() : '');
+      const on = !!set[opt];
+      if (c.isSelected) c.isSelected(on);
+      if (on) selected++;
+    }
+    if (!selected) {
+      const lower = picks.map(p => p.toLowerCase());
+      for (const c of choices) {
+        const title = norm(c.title ? c.title() : '').toLowerCase();
+        if (title && lower.indexOf(title) >= 0 && c.isSelected) { c.isSelected(true); selected++; }
+      }
+    }
+    return selected > 0;
+  }
+  function applyFill(q, ans) {
+    const root = document.querySelector('#question' + q.id());
+    if (!root) return false;
+    const inputs = Array.from(root.querySelectorAll('input.blank-input'));
+    if (!inputs.length) return false;
+    const vals = answerArray(ans);
+    let filled = 0;
+    inputs.forEach((inp, i) => {
+      const val = vals[i] != null ? String(vals[i]) : '';
+      inp.value = val;
+      try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+      try { inp.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+      if (val !== '') filled++;
+    });
+    return filled > 0;
+  }
+  function applyCloze(q, ans) {
+    const root = document.querySelector('#question' + q.id());
+    if (!root) return false;
+    const selects = Array.from(root.querySelectorAll('select.cloze-input'));
+    if (!selects.length) return false;
+    let picks = Array.isArray(ans.choices) ? ans.choices.map(normOpt) : answerArray(ans).map(normOpt);
+    picks = picks.filter(Boolean);
+    let filled = 0;
+    selects.forEach((sel, i) => {
+      const val = picks[i];
+      if (!val) return;
+      const opts = Array.from(sel.options || []);
+      const hit = opts.find(o => normOpt(o.value) === val) || opts.find(o => normOpt(o.textContent || '') === val);
+      if (hit) {
+        sel.value = hit.value;
+        try { if (window.jQuery) window.jQuery(sel).trigger('change'); } catch (e) {}
+        filled++;
+      }
+    });
+    return filled > 0;
+  }
+  function applyJudge(q, ans) {
+    let raw = ans.truth != null ? ans.truth : ans.answer;
+    if (raw == null && Array.isArray(ans.choices) && ans.choices.length) {
+      const opt = normOpt(ans.choices[0]);
+      raw = opt === 'A' ? true : (opt === 'B' ? false : ans.choices[0]);
+    }
+    const val = truthValue(raw);
+    if (val === null) return false;
+    try { q.answer(val); } catch (e) { return false; }
+    return true;
+  }
+  function applyText(q, ans) {
+    const val = answerText(ans) || answerArray(ans)[0] || '';
+    if (!val) return false;
+    try { q.answer(val); } catch (e) { return false; }
+    try {
+      const root = document.querySelector('#question' + q.id());
+      const ta = root && root.querySelector('textarea');
+      if (ta) { ta.value = val; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+    } catch (e) {}
+    return true;
+  }
+  function applySorting(q, ans) {
+    let order = [];
+    if (Array.isArray(ans.order)) order = ans.order.map(normOpt);
+    else if (Array.isArray(ans.choices)) order = ans.choices.map(normOpt);
+    else order = answerArray(ans).map(normOpt);
+    order = order.filter(Boolean);
+    if (!order.length) return false;
+    const root = document.querySelector('#question' + q.id());
+    if (!root) return false;
+    const area = root.querySelector('.drag-choice-area');
+    if (area) {
+      const items = Array.from(area.querySelectorAll('.choice-item'));
+      const map = {};
+      items.forEach(it => {
+        const cs = it.querySelector('.choice-sort');
+        if (cs) map[normOpt(cs.textContent || '')] = it;
+      });
+      const ordered = order.map(o => map[o]).filter(Boolean);
+      if (ordered.length === items.length && ordered.length === order.length) {
+        ordered.forEach(it => area.appendChild(it));
+      }
+    }
+    const blanks = Array.from(root.querySelectorAll('.answer-blank'));
+    blanks.forEach((b, i) => { if (order[i]) b.textContent = order[i]; });
+    try { q.answer(order); } catch (e) {}
+    return blanks.length > 0 || order.length > 0;
+  }
+  function applyOne(q, ans) {
+    if (!ans || typeof ans !== 'object') return false;
+    const type = Number(q.type ? q.type() : 0);
+    if (type === 1 || type === 2) return applyChoice(q, ans);
+    if (type === 3) return applyFill(q, ans);
+    if (type === 4) return applyJudge(q, ans);
+    if (type === 11 || type === 17 || type === 23) return applyCloze(q, ans);
+    if (type === 12) return applySorting(q, ans);
+    if (type === 5 || type === 9 || type === 10) return applyText(q, ans);
+    if (type === 24) return false;
+    if (q.choices && q.choices().length && (Array.isArray(ans.choices) || ans.answer != null)) {
+      if (applyChoice(q, ans)) return true;
+    }
+    if (ans.texts || ans.text != null || typeof ans.answer === 'string') return applyText(q, ans);
+    return false;
+  }
+  let page = null;
+  try {
+    const vm = window.koLearnCourseViewModel || window.test || null;
+    page = vm && vm.currentPage ? vm.currentPage() : null;
+  } catch (e) { page = null; }
+  if (!page || !page.pageElements) return { ok: false, error: 'no-page-model' };
+  const pes = page.pageElements().filter(pe => pe && pe.type && pe.type() === 6);
+  if (!pes.length) return { ok: false, error: 'no-question-elements' };
+  const applied = [];
+  const skipped = [];
+  for (const pe of pes) {
+    let wasComplete = false;
+    try { wasComplete = !!(pe.isQuestionComplete && pe.isQuestionComplete()); } catch (e) { wasComplete = false; }
+    if (wasComplete) continue;
+    try {
+      const model = pe.koModel;
+      if (model && model.showLimitTimeMask && model.showLimitTimeMask() && typeof model.startQuizTimer === 'function') {
+        model.startQuizTimer();
+      }
+    } catch (e) {}
+    let qs = [];
+    try { qs = pe.questions ? pe.questions() : []; } catch (e) { qs = []; }
+    for (const q of qs) {
+      const type = Number(q.type ? q.type() : 0);
+      if (type === 24) {
+        let subs = [];
+        try { subs = q.subQuestions ? q.subQuestions() : []; } catch (e) { subs = []; }
+        for (const sq of subs) {
+          const sid = String(sq.id ? sq.id() : '');
+          const ok = applyOne(sq, answers[sid]);
+          if (ok) applied.push(sid); else skipped.push(sid);
+        }
+      } else {
+        const qid = String(q.id ? q.id() : '');
+        const ok = applyOne(q, answers[qid]);
+        if (ok) applied.push(qid); else skipped.push(qid);
+      }
+    }
+    try {
+      const model = pe.koModel;
+      if (model && typeof model.submitQuiz === 'function') {
+        model.submitQuiz();
+      } else {
+        const root = document.querySelector('#pageElement' + (pe.id ? pe.id() : ''));
+        const btn = root && root.querySelector('.question-operation-area .btn-submit, .question-view .btn-submit');
+        if (btn) btn.click();
+      }
+    } catch (e) {
+      skipped.push('submit:' + String(e).slice(0, 100));
+    }
+  }
+  return { ok: true, applied: applied, skipped: skipped };
+}
+"""
+
+
+def _umooc_ai_config(args):
+    ext_dir = getattr(args, "ai_extensions_dir", None)
+    if not ext_dir:
+        return None
+    try:
+        import unipus_auto
+    except Exception as exc:
+        log.warning("加载 AI 答题模块失败：%s", str(exc)[:120])
+        return None
+    try:
+        ai_cfg = unipus_auto.load_ai_extension(ext_dir, str(getattr(args, "ai_extension_id", "") or ""))
+    except Exception as exc:
+        log.warning("AI 答题模型不可用：%s", str(exc)[:160])
+        return None
+    web_profile = str(getattr(args, "ai_web_profile_dir", "") or "").strip()
+    if web_profile:
+        ai_cfg["web_profile_dir"] = web_profile
+    else:
+        try:
+            ai_cfg["web_profile_dir"] = str(Path(ext_dir).expanduser().resolve().parent)
+        except Exception:
+            pass
+    log.info("优学院答题模型：%s（%s）", ai_cfg.get("name") or "AI 模型", ai_cfg.get("model") or ai_cfg.get("vendor") or "网页版")
+    return ai_cfg
+
+
+def _umooc_quiz_state(page: Page) -> dict:
+    try:
+        frames = list(page.frames)
+    except Exception:
+        frames = [page]
+    if not frames:
+        frames = [page]
+    ordered = [page] + [f for f in frames if f is not page]
+    for frame in ordered:
+        try:
+            data = frame.evaluate(JS_UMOOC_QUIZ_STATE)
+        except Exception:
+            continue
+        if isinstance(data, dict) and (data.get("elements") or data.get("has_quiz")):
+            return data
+    return {}
+
+
+def _umooc_quiz_ready(page: Page, timeout: float = 10.0) -> dict:
+    deadline = time.time() + max(0.5, float(timeout))
+    last = {}
+    while time.time() < deadline:
+        _umooc_prompt(page)
+        last = _umooc_quiz_state(page)
+        elements = last.get("elements") if isinstance(last, dict) else None
+        if isinstance(elements, list) and elements:
+            ready = True
+            for el in elements:
+                if el.get("complete"):
+                    continue
+                if not el.get("questions") or not el.get("ko_ready"):
+                    ready = False
+                    break
+            if ready:
+                return last
+        pause(page, 0.4)
+    return last if isinstance(last, dict) else {}
+
+
+def _umooc_collect_quiz_questions(state: dict) -> list[dict]:
+    items = []
+    for pe in state.get("elements") or []:
+        if pe.get("complete"):
+            continue
+        for q in pe.get("questions") or []:
+            qtype = int(q.get("type") or 0)
+            if qtype == 24 and q.get("sub_questions"):
+                for sq in q["sub_questions"]:
+                    item = dict(sq)
+                    if q.get("prompt"):
+                        item["context"] = q.get("prompt")
+                    if not item.get("type_title"):
+                        item["type_title"] = UMOOC_TYPE_NAMES.get(int(item.get("type") or 0), "")
+                    items.append(item)
+            else:
+                item = dict(q)
+                if not item.get("type_title"):
+                    item["type_title"] = UMOOC_TYPE_NAMES.get(qtype, "")
+                items.append(item)
+    return items
+
+
+def _umooc_rate_limit_notice(page: Page) -> str:
+    """检测优学院页面上的操作频率提示。"""
+    try:
+        text = page.evaluate(r"""() => {
+          const vis = el => {
+            if (!el || !el.getBoundingClientRect) return false;
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return r.width > 1 && r.height > 1 && s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0.05;
+          };
+          const re = /(操作[^。！!\n]{0,6}频繁|太频繁|过于频繁|频繁操作|请求被?限流|请求过于频繁|访问过于频繁)/;
+          const selectors = '.el-message, .el-notification, .ant-message, .ant-message-notice, .layui-layer, .toast, .toast-message, [role=alert], .ui-dialog, .modal';
+          const nodes = Array.from(document.querySelectorAll(selectors)).filter(vis);
+          for (const el of nodes) {
+            const t = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            const m = t.match(re);
+            if (m) return m[0].slice(0, 60);
+          }
+          const body = document.body ? String(document.body.innerText || '') : '';
+          const m2 = body.match(re);
+          return m2 ? m2[0].slice(0, 60) : '';
+        }""")
+        return str(text or "").strip()
+    except Exception:
+        return ""
+
+
+def _umooc_wait_rate_limit(page: Page, notice: str = "", max_wait: float = 30.0) -> bool:
+    """出现平台频率提示时暂停等待，降低连续触发限流的概率。"""
+    detected = str(notice or "").strip() or _umooc_rate_limit_notice(page)
+    if not detected:
+        return False
+    log.warning("检测到平台操作频率提示「%s」，暂停等待限流解除…", detected)
+    started = time.time()
+    quiet = 0
+    while time.time() - started < max_wait:
+        pause(page, 1.0)
+        if time.time() - started < 5.0:
+            continue
+        if not _umooc_rate_limit_notice(page):
+            quiet += 1
+            if quiet >= 2:
+                break
+        else:
+            quiet = 0
+    log.info("已等待约 %.0f 秒，继续操作。", time.time() - started)
+    return True
+
+
+def _umooc_ai_answers(ai_cfg: dict, page_name: str, questions: list[dict]) -> dict:
+    import unipus_auto
+    batches = []
+    cur = []
+    cur_len = 0
+    for q in questions:
+        clean = {k: v for k, v in q.items() if v not in (None, "", [], {}, False) or k == "id"}
+        size = len(json.dumps(clean, ensure_ascii=False)) + 60
+        if cur and cur_len + size > 7000:
+            batches.append(cur)
+            cur = []
+            cur_len = 0
+        cur.append(clean)
+        cur_len += size
+    if cur:
+        batches.append(cur)
+    all_answers = {}
+    for index, batch in enumerate(batches, 1):
+        log.info("请求 AI 作答（第 %d/%d 组，%d 题）…", index, len(batches), len(batch))
+        prompt = json.dumps({"page_title": page_name or "练习", "questions": batch}, ensure_ascii=False)
+        last_error = None
+        text = ""
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                text = unipus_auto.call_ai(ai_cfg, UMOOC_QUIZ_SYSTEM_PROMPT, prompt)
+                break
+            except Exception as exc:
+                last_error = exc
+                msg = str(exc)
+                if any(key in msg for key in ("真人验证", "需要先登录", "登录状态已失效")):
+                    raise
+                lowered = msg.lower()
+                rate_limited = any(key in lowered for key in ("429", "too many", "rate limit", "rate_limit", "频繁", "限流", "请稍后", "try again later"))
+                max_attempts = 3 if rate_limited else 2
+                if attempt >= max_attempts:
+                    raise RuntimeError(msg)
+                wait = 2.5 * attempt if rate_limited else 1.0
+                log.warning("AI 请求失败，准备重试：%s", msg[:120])
+                time.sleep(wait)
+        parsed = unipus_auto._parse_ai_json(text)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("answers"), list):
+            raise RuntimeError("AI 返回的答案不是约定的 JSON 格式")
+        found = {}
+        for entry in parsed.get("answers") or []:
+            if isinstance(entry, dict):
+                qid = str(entry.get("id") or "").strip()
+                if qid:
+                    found[qid] = entry
+        for pos, q in enumerate(batch):
+            qid = str(q.get("id") or "")
+            raw = found.get(qid)
+            if raw is None and pos < len(parsed.get("answers") or []) and isinstance(parsed["answers"][pos], dict):
+                raw = parsed["answers"][pos]
+            if isinstance(raw, dict):
+                all_answers[qid] = raw
+        missing = [str(q.get("id")) for q in batch if str(q.get("id")) not in all_answers]
+        if missing:
+            log.warning("AI 答案缺少题目：%s", ", ".join(missing)[:160])
+    log.info("AI 已返回 %d 道题答案。", len(all_answers))
+    return all_answers
+
+
+def _umooc_quiz_all_done(elements: list[dict]) -> bool:
+    if not elements:
+        return False
+    for el in elements:
+        if not el.get("complete"):
+            return False
+        for q in el.get("questions") or []:
+            if not q.get("status"):
+                return False
+            for sq in q.get("sub_questions") or []:
+                if not sq.get("status"):
+                    return False
+    return True
+
+
+def _umooc_answer_quiz(page: Page, args: argparse.Namespace, timeout: float = 10.0) -> bool:
+    state = _umooc_quiz_ready(page, timeout=timeout)
+    if not state.get("has_quiz") or not state.get("elements"):
+        return False
+    elements = state.get("elements") or []
+    if all(el.get("complete") for el in elements):
+        log.info("当前练习页面已完成，无需重复作答。")
+        return True
+    ai_cfg = getattr(args, "ai_cfg", None)
+    if not ai_cfg:
+        log.warning("未配置 AI 答题模型，无法自动完成练习页面。请在「设置 → 扩展 → AI 扩展」配置，并在账号页选择 AI 答题模型。")
+        return False
+    questions = _umooc_collect_quiz_questions(state)
+    if not questions:
+        log.warning("练习页面没有可自动作答的题目。")
+        return False
+    log.info("检测到练习页面「%s」，共 %d 道题，开始自动答题…", state.get("page_name") or "练习", len(questions))
+    try:
+        answers = _umooc_ai_answers(ai_cfg, str(state.get("page_name") or ""), questions)
+    except Exception as exc:
+        log.warning("AI 答题失败：%s", str(exc)[:160])
+        return False
+    if not answers:
+        log.warning("AI 未返回有效答案。")
+        return False
+    try:
+        applied = page.evaluate(JS_UMOOC_QUIZ_APPLY, {"answers": answers})
+    except Exception as exc:
+        log.warning("填写答案失败：%s", str(exc)[:160])
+        return False
+    if not isinstance(applied, dict) or not applied.get("ok"):
+        log.warning("填写答案失败：%s", str((applied or {}).get("error") if isinstance(applied, dict) else applied)[:120])
+        return False
+    skipped = applied.get("skipped") or []
+    if skipped:
+        log.warning("有 %d 道题未填入答案（可能为 AI 漏答或暂不支持的题型）。", len(skipped))
+    log.info("已填入 %d 道题答案，正在提交并等待评分…", len(applied.get("applied") or []))
+    deadline = time.time() + 25.0
+    last = state
+    while time.time() < deadline:
+        _umooc_prompt(page)
+        last = _umooc_quiz_state(page)
+        now_elements = last.get("elements") or []
+        if _umooc_quiz_all_done(now_elements):
+            total = sum(float(el.get("total_score") or 0) for el in now_elements)
+            user = sum(float(el.get("user_score") or 0) for el in now_elements)
+            percent = int(round(100.0 * user / total)) if total > 0 else 100
+            log.info("练习页面自动答题完成：得分 %s / %s（%d%%）。", round(user, 1), round(total, 1), percent)
+            return True
+        pause(page, 0.5)
+    log.warning("练习页面已提交，但暂未检测到全部题目完成。")
+    return False
+
+
 def _umooc_close_learning_tab(context, page: Page, args: argparse.Namespace) -> None:
     """所有专题完成：关闭 UA 学习标签页，保留 courseweb 课程页。"""
     try:
@@ -3076,16 +4699,22 @@ def _umooc_player_loop(context, page: Page, args: argparse.Namespace) -> tuple[s
     log.info("已进入学习页面，开始检查视频 / 下一页。")
     while True:
         _umooc_prompt(page)
+        _umooc_wait_rate_limit(page)
         try:
             apply_zoom_for_url(page, args)
         except Exception:
             pass
 
         page_text = _umooc_page_text(page)
-        practice = "练习" in page_text and _umooc_video_count(page) <= 0
+        quiz_state = _umooc_quiz_state(page)
+        quiz_like = bool(quiz_state.get("has_quiz")) or int(quiz_state.get("content_type") or 0) == 7
+        practice = quiz_like or ("练习" in page_text and _umooc_video_count(page) <= 0)
         if practice:
-            log.info("检测到练习页面，准备点击「下一页」跳过单元小测。")
-            _umooc_scroll_bottom(page)
+            answered = _umooc_answer_quiz(page, args, timeout=12.0 if quiz_like else 3.0)
+            if not answered:
+                log.warning("练习页面未能自动完成，将尝试跳过本页。")
+                _umooc_scroll_bottom(page)
+            pause(page, 0.8)
         else:
             videos = _umooc_watch_videos(page, args)
             if videos <= 0:
@@ -3151,9 +4780,557 @@ def _umooc_wait_player_after_topic(context, page: Page, args: argparse.Namespace
         pause(page, 1.0)
 
 
+JS_UMOOC_FIND_COURSE_CARD = r"""
+(payload) => {
+  const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+  const cards = Array.from(document.querySelectorAll('.course-item'));
+  const targetId = norm(payload.id || '');
+  const targetName = norm(payload.name || '');
+  const targetClass = norm(payload.cls || '');
+  let best = null, bestScore = -1;
+  for (const card of cards) {
+    const cardId = String(card.id || '').replace(/^courseCard/, '');
+    let score = 0;
+    if (targetId && cardId === targetId) score += 100;
+    const titleEl = card.querySelector('.title, .course-name, h3');
+    const title = norm(titleEl ? (titleEl.innerText || titleEl.textContent) : '');
+    const text = norm(card.innerText || card.textContent || '');
+    if (targetName && title === targetName) score += 12;
+    else if (targetName && title.indexOf(targetName) !== -1) score += 6;
+    else if (targetName && text.indexOf(targetName) !== -1) score += 3;
+    if (targetClass && text.indexOf(targetClass) !== -1) score += 5;
+    if (score > bestScore) { bestScore = score; best = card; }
+  }
+  if (!best || bestScore <= 0) return {ok: false, count: cards.length};
+  const titleEl = best.querySelector('.title, .course-name, h3');
+  const title = norm(titleEl ? (titleEl.innerText || titleEl.textContent) : '');
+  try { best.scrollIntoView({block: 'center'}); } catch (e) {}
+  best.click();
+  return {ok: true, id: String(best.id || '').replace(/^courseCard/, ''), title: title, count: cards.length};
+}
+"""
+
+JS_UMOOC_UNFINISHED_CHAPTERS = r"""
+() => {
+  const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+  const visible = el => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && s.display !== 'none' && s.visibility !== 'hidden';
+  };
+  const parseControl = (el) => {
+    const t = norm(el.innerText || el.textContent);
+    if (!t || t.length > 20) return '';
+    if (/^(开始学习|继续学习|去学习|进入学习|学习|开始|继续)$/.test(t)) return t;
+    return '';
+  };
+  const rows = [];
+  const seen = new Set();
+  const trs = Array.from(document.querySelectorAll('tr[id^="chapterTr"], tr.chapter-item'));
+  trs.forEach((tr, idx) => {
+    if (!visible(tr)) return;
+    const id = String(tr.id || '').replace(/^chapterTr/, '') || ('chapter-' + idx);
+    if (seen.has(id)) return;
+    seen.add(id);
+    const nameEl = tr.querySelector('.tabchapter-name, .chapter-name, .tabchapter');
+    let name = nameEl ? norm(nameEl.innerText || nameEl.textContent) : '';
+    if (!name) {
+      const cell = tr.querySelector('td');
+      name = cell ? norm(cell.innerText || cell.textContent) : '';
+    }
+    let progress = null;
+    const pctNodes = Array.from(tr.querySelectorAll('span, div')).map(e => norm(e.innerText || e.textContent));
+    for (const t of pctNodes) {
+      if (/^\d+(?:\.\d+)?\s*%$/.test(t)) progress = parseFloat(t);
+    }
+    let control = null;
+    for (const el of tr.querySelectorAll('button, a, li, .btn')) {
+      const text = parseControl(el);
+      if (!text) continue;
+      if (!control) control = {text: text, visible: visible(el), dropdown: !!el.closest('.dropdown-menu')};
+      if (visible(el) && !el.closest('.dropdown-menu')) { control = {text: text, visible: true, dropdown: false}; break; }
+    }
+    const unfinished = progress === null ? !!control : progress < 99.5;
+    rows.push({
+      id: id, name: name, progress: progress, unfinished: unfinished,
+      hasControl: !!control, controlText: control ? control.text : '',
+      visibleControl: control ? !!control.visible : false,
+    });
+  });
+  if (!rows.length) {
+    const items = Array.from(document.querySelectorAll('.chapter-item, .unit-item, [class*="chapter"]')).filter(visible);
+    const used = new Set();
+    items.forEach((row, idx) => {
+      if (row.querySelector('.chapter-item, .unit-item')) return;
+      if (used.has(row)) return;
+      used.add(row);
+      const nameEl = row.querySelector('.chapter-name .text, .chapter-name, .tabchapter-name');
+      const name = norm(nameEl ? (nameEl.innerText || nameEl.textContent) : row.innerText).slice(0, 120);
+      if (!name) return;
+      const rowText = norm(row.innerText || '');
+      const m = rowText.match(/进度[^0-9]*?(\d+(?:\.\d+)?)\s*%|(\d+(?:\.\d+)?)\s*%/);
+      const progress = m ? parseFloat(m[1] || m[2]) : null;
+      const controls = Array.from(row.querySelectorAll('button, a, li, .btn')).filter(e => parseControl(e));
+      const btn = controls.find(e => visible(e)) || controls[0] || null;
+      rows.push({
+        id: 'item-' + idx, name: name, progress: progress,
+        unfinished: progress === null ? !!btn : progress < 99.5,
+        hasControl: !!btn, controlText: btn ? norm(btn.innerText) : '',
+        visibleControl: btn ? visible(btn) : false,
+      });
+    });
+  }
+  return rows;
+}
+"""
+
+JS_UMOOC_MARK_CHAPTER = r"""
+(payload) => {
+  const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+  const visible = el => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && s.display !== 'none' && s.visibility !== 'hidden';
+  };
+  document.querySelectorAll('[data-maomao-study], [data-maomao-study-toggle]').forEach((el) => {
+    el.removeAttribute('data-maomao-study');
+    el.removeAttribute('data-maomao-study-toggle');
+  });
+  const targetId = norm(payload.id || '');
+  const targetName = norm(payload.name || '');
+  let row = null;
+  const trs = Array.from(document.querySelectorAll('tr[id^="chapterTr"], tr.chapter-item, .chapter-item'));
+  for (const tr of trs) {
+    if (!visible(tr)) continue;
+    const rid = String(tr.id || '').replace(/^chapterTr/, '');
+    if (targetId && rid === targetId) { row = tr; break; }
+    const nameEl = tr.querySelector('.tabchapter-name, .chapter-name, .chapter-name .text');
+    const nm = norm(nameEl ? (nameEl.innerText || nameEl.textContent) : '');
+    if (targetName && nm === targetName) { row = tr; break; }
+  }
+  if (!row) return {ok: false, error: 'row-not-found'};
+  const studyRe = /^(开始学习|继续学习|去学习|进入学习|学习|开始|继续)$/;
+  const controls = Array.from(row.querySelectorAll('button, a, li, .btn'));
+  const direct = controls.find((el) => visible(el) && !el.closest('.btn-group') &&
+      !el.closest('.dropdown-menu') && studyRe.test(norm(el.innerText || el.textContent)));
+  if (direct) {
+    direct.setAttribute('data-maomao-study', '1');
+    try { direct.scrollIntoView({block: 'center'}); } catch (e) {}
+    return {ok: true, mode: 'direct', text: norm(direct.innerText || direct.textContent)};
+  }
+  const toggle = row.querySelector('.btn-group .dropdown-toggle, .dropdown-toggle');
+  if (toggle && visible(toggle)) {
+    toggle.setAttribute('data-maomao-study-toggle', '1');
+    try { toggle.scrollIntoView({block: 'center'}); } catch (e) {}
+    return {ok: true, mode: 'dropdown', text: norm(toggle.innerText || toggle.textContent)};
+  }
+  const hidden = controls.find((el) => /继续学习|开始学习|去学习/.test(norm(el.innerText || el.textContent)));
+  if (hidden) {
+    hidden.setAttribute('data-maomao-study', '1');
+    return {ok: true, mode: 'hidden', text: norm(hidden.innerText || hidden.textContent)};
+  }
+  return {ok: false, error: 'no-control'};
+}
+"""
+
+JS_UMOOC_MARK_DROPDOWN_ITEM = r"""
+() => {
+  const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+  const visible = el => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && s.display !== 'none' && s.visibility !== 'hidden';
+  };
+  document.querySelectorAll('[data-maomao-study]').forEach((el) => el.removeAttribute('data-maomao-study'));
+  let toggle = document.querySelector('[data-maomao-study-toggle="1"]');
+  const row = toggle ? (toggle.closest('tr') || toggle.closest('.chapter-item')) : null;
+  if (!row) return {ok: false, error: 'row-not-found'};
+  const menus = Array.from(row.querySelectorAll('.dropdown-menu'));
+  let items = [];
+  for (const menu of menus) items = items.concat(Array.from(menu.querySelectorAll('li, a, button')));
+  if (!items.length) items = Array.from(row.querySelectorAll('li'));
+  items = items.filter((el) => el.getAttribute('data-maomao-study-toggle') !== '1');
+  const item = items.find((el) => visible(el) && /继续学习|开始学习|去学习/.test(norm(el.innerText || el.textContent))) ||
+               items.find((el) => /继续学习|开始学习|去学习/.test(norm(el.innerText || el.textContent)));
+  if (!item) return {ok: false, error: 'item-not-found'};
+  item.setAttribute('data-maomao-study', '1');
+  try { item.scrollIntoView({block: 'center'}); } catch (e) {}
+  return {ok: true, text: norm(item.innerText || item.textContent)};
+}
+"""
+
+
+def _umooc_hash_param(url: str, key: str) -> str:
+    text = str(url or "")
+    try:
+        if "#" in text:
+            text = text.split("#", 1)[1]
+        if "?" in text:
+            query = text.split("?", 1)[1]
+            m = re.search(r"(?:^|&)" + re.escape(key) + r"=([^&]+)", query)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _umooc_is_textbook_page(page: Page) -> bool:
+    try:
+        url = page.url or ""
+        if "courseweb.ulearning.cn" not in url:
+            return False
+        if "#/course/textbook" in url:
+            return True
+        return bool(page.evaluate(
+            "() => !!document.querySelector('.textbook-operation-panle, .directory-table, .stu-area-iCourse')"
+        ))
+    except Exception:
+        return False
+
+
+def _umooc_find_textbook_page(context, current: Page) -> Optional[Page]:
+    try:
+        pages = [p for p in context.pages if not p.is_closed()]
+    except Exception:
+        pages = []
+    for candidate in reversed(pages):
+        if _umooc_is_textbook_page(candidate):
+            try:
+                candidate.bring_to_front()
+            except Exception:
+                pass
+            return candidate
+    return None
+
+
+def _umooc_wait_textbook_ready(page: Page, timeout: float = 20.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if page.is_closed():
+            return False
+        _umooc_prompt(page)
+        try:
+            info = page.evaluate("""() => ({
+              rows: document.querySelectorAll('tr[id^="chapterTr"]').length,
+              icourse: !!document.querySelector('.stu-area-iCourse'),
+              empty: !!document.querySelector('.seat-wra.empty'),
+              loading: !!document.querySelector('.textbook-loading-wrapper .loader'),
+              text: (document.body ? document.body.innerText : '').slice(0, 500)
+            })""")
+        except Exception:
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        if info.get("rows") or info.get("icourse") or info.get("empty"):
+            return True
+        pause(page, 0.5)
+    return False
+
+
+def _umooc_scan_chapters(page: Page) -> list[dict]:
+    try:
+        rows = page.evaluate(JS_UMOOC_UNFINISHED_CHAPTERS) or []
+    except Exception:
+        rows = []
+    return [row for row in rows if isinstance(row, dict) and row.get("name")]
+
+
+def _umooc_close_learning_tabs(context, keep_page: Page) -> None:
+    try:
+        pages = list(context.pages)
+    except Exception:
+        pages = []
+    for candidate in pages:
+        if candidate is keep_page or candidate.is_closed():
+            continue
+        try:
+            url = candidate.url or ""
+        except Exception:
+            url = ""
+        if "courseweb.ulearning.cn" in url:
+            continue
+        try:
+            candidate.close()
+        except Exception:
+            pass
+
+
+def _umooc_mark_chapter_control(page: Page, chapter: dict) -> dict:
+    try:
+        marked = page.evaluate(JS_UMOOC_MARK_CHAPTER, {
+            "id": str(chapter.get("id") or ""),
+            "name": str(chapter.get("name") or ""),
+        })
+    except Exception as exc:
+        log.debug("标记专题控件失败：%s", exc)
+        return {}
+    return marked if isinstance(marked, dict) else {}
+
+
+def _umooc_click_marked(page: Page, selector: str) -> bool:
+    try:
+        locator = page.locator(selector).first
+        if locator.count() > 0:
+            locator.click(timeout=4000)
+            return True
+    except Exception:
+        pass
+    try:
+        clicked = page.evaluate(
+            """(sel) => { const el = document.querySelector(sel); if (!el) return false; el.click(); return true; }""",
+            selector,
+        )
+        return bool(clicked)
+    except Exception:
+        return False
+
+
+def _umooc_open_chapter(context, page: Page, chapter: dict) -> Optional[Page]:
+    marked = _umooc_mark_chapter_control(page, chapter)
+    if not marked.get("ok"):
+        log.warning("未找到专题「%s」可点击的学习按钮。", chapter.get("name") or chapter.get("id"))
+        return None
+    mode = str(marked.get("mode") or "")
+    before_ids = {id(item) for item in context.pages}
+    before_url = ""
+    try:
+        before_url = page.url or ""
+    except Exception:
+        pass
+    clicked = False
+    if mode == "direct":
+        clicked = _umooc_click_marked(page, '[data-maomao-study="1"]')
+    elif mode == "dropdown":
+        _umooc_click_marked(page, '[data-maomao-study-toggle="1"]')
+        pause(page, 0.4)
+        try:
+            page.evaluate(JS_UMOOC_MARK_DROPDOWN_ITEM)
+        except Exception:
+            pass
+        clicked = _umooc_click_marked(page, '[data-maomao-study="1"]')
+        if not clicked:
+            clicked = bool(_umooc_js_click_text(page, ["继续学习", "开始学习"], exact=True))
+    else:
+        clicked = _umooc_click_marked(page, '[data-maomao-study="1"]')
+    if not clicked:
+        log.warning("点击专题「%s」的学习按钮失败。", chapter.get("name") or chapter.get("id"))
+        return None
+    log.info("已点击专题「%s」的「%s」。", chapter.get("name") or chapter.get("id"),
+             marked.get("text") or "学习")
+    deadline = time.time() + 20.0
+    while time.time() < deadline:
+        for candidate in list(context.pages):
+            if candidate.is_closed() or id(candidate) in before_ids:
+                continue
+            try:
+                url = candidate.url or ""
+            except Exception:
+                url = ""
+            if url.startswith("http") and "login" not in url.lower():
+                try:
+                    candidate.bring_to_front()
+                except Exception:
+                    pass
+                pause(candidate, 0.8)
+                return candidate
+        try:
+            current_url = page.url or ""
+        except Exception:
+            current_url = ""
+        if current_url != before_url and "course/textbook" not in current_url and "login" not in current_url.lower():
+            return page
+        pause(page, 0.4)
+    if _umooc_is_player(page):
+        return page
+    return None
+
+
+def _umooc_wait_player_ready(context, page: Page, args: argparse.Namespace,
+                             timeout: float = 30.0) -> Optional[Page]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if page.is_closed():
+            try:
+                pages = [p for p in context.pages if not p.is_closed()]
+            except Exception:
+                pages = []
+            if not pages:
+                return None
+            page = pages[-1]
+        _umooc_prompt(page)
+        if _umooc_is_player(page):
+            return page
+        try:
+            url = page.url or ""
+        except Exception:
+            url = ""
+        if url and "login" in url.lower():
+            return None
+        pause(page, 0.8)
+    return None
+
+
+def _umooc_auto_chapters(context, page: Page, args: argparse.Namespace) -> Page:
+    """自动识别课件页未完成的专题/章节，逐个进入学习，完成后刷新列表继续。"""
+    attempted: dict[str, int] = {}
+    course_id = _umooc_hash_param(page.url or "", "courseId") or str(getattr(args, "selected_course_id", "") or "")
+    for _round in range(1, 81):
+        if page.is_closed():
+            break
+        _umooc_wait_textbook_ready(page, 20.0)
+        pause(page, 0.8)
+        chapters = _umooc_scan_chapters(page)
+        unfinished = [c for c in chapters if c.get("unfinished")]
+        log.info("课件页共检测到 %d 个专题/章节，未完成 %d 个。", len(chapters), len(unfinished))
+        if not chapters:
+            log.info("未找到可识别的专题/章节列表。")
+            break
+        candidates = []
+        for chapter in unfinished:
+            key = f"{chapter.get('id')}|{chapter.get('progress')}"
+            if attempted.get(key, 0) >= 1:
+                continue
+            candidates.append((chapter, key))
+        if not candidates:
+            if unfinished:
+                log.info("剩余未完成专题暂时无法进入或进度未变化，停止自动进入。")
+            else:
+                log.info("所有专题/章节均已完成。")
+            break
+        chapter, key = candidates[0]
+        attempted[key] = attempted.get(key, 0) + 1
+        progress = chapter.get("progress")
+        progress_text = "进度未知" if progress is None else f"进度 {progress}%"
+        log.info("检测到未完成专题：%s（%s）", chapter.get("name") or chapter.get("id"), progress_text)
+        opened = _umooc_open_chapter(context, page, chapter)
+        if opened is None:
+            log.warning("未能进入专题「%s」，跳过。", chapter.get("name") or chapter.get("id"))
+            _umooc_close_learning_tabs(context, page)
+            continue
+        learn_page = opened
+        active = _umooc_wait_player_ready(context, learn_page, args, timeout=30.0)
+        if active is None:
+            log.warning("专题「%s」未检测到学习内容，跳过。", chapter.get("name") or chapter.get("id"))
+            _umooc_close_learning_tabs(context, page)
+            continue
+        learn_page = active
+        log.info("已进入学习专题：%s", chapter.get("name") or chapter.get("id"))
+        _result, learn_page = _umooc_player_loop(context, learn_page, args)
+        log.info("专题「%s」学习结束，返回课件列表继续检查。", chapter.get("name") or chapter.get("id"))
+        _umooc_close_learning_tabs(context, page)
+        if not page.is_closed():
+            try:
+                page.bring_to_front()
+            except Exception:
+                pass
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=60000)
+            except Exception as exc:
+                log.debug("刷新课件页失败：%s", exc)
+            pause(page, 1.5)
+            if not _umooc_is_textbook_page(page):
+                cid = _umooc_hash_param(page.url or "", "courseId") or course_id
+                if cid:
+                    try:
+                        page.goto(UMOOC_TEXTBOOK_URL + quote(str(cid)),
+                                  wait_until="domcontentloaded", timeout=60000)
+                    except Exception:
+                        pass
+    return page
+
+
+def _umooc_finish_on_course_page(context, page: Optional[Page], args: argparse.Namespace) -> None:
+    if page is not None:
+        _umooc_close_learning_tabs(context, page)
+    log.info("所有专题学习完成，已关闭学习标签页。")
+    if page is None or page.is_closed():
+        return
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    log.info("课程页保留：%s", page.url)
+    log.info("所有学习已完成；课程页可继续查看，关闭课程页或点「停止」结束程序。")
+    stop_file = getattr(args, "stop_file", None)
+    while not page.is_closed():
+        if stop_file:
+            try:
+                if Path(stop_file).is_file():
+                    break
+            except Exception:
+                pass
+        pause(page, 1.0)
+
+
+def _umooc_enter_selected_course(context, page: Page, args: argparse.Namespace) -> Optional[Page]:
+    cid = str(getattr(args, "selected_course_id", "") or "").strip()
+    name = str(getattr(args, "selected_course", "") or "").strip()
+    cls = str(getattr(args, "selected_course_class", "") or "").strip()
+    if not cid and not name:
+        return None
+    log.info("准备进入已选优学院课程：%s%s", name or cid, f"（{cls}）" if cls else "")
+    try:
+        if "courseweb.ulearning.cn" not in (page.url or ""):
+            page.goto(UMOOC_COURSE_LIST_URL, wait_until="domcontentloaded", timeout=60000)
+        payload = {"id": cid, "name": name, "cls": cls}
+        result = None
+        clicked = False
+        deadline = time.time() + 20.0
+        while time.time() < deadline:
+            if page.is_closed():
+                break
+            _umooc_prompt(page)
+            try:
+                result = page.evaluate(JS_UMOOC_FIND_COURSE_CARD, payload)
+            except Exception:
+                result = None
+            if isinstance(result, dict) and result.get("ok"):
+                clicked = True
+                break
+            if _umooc_is_textbook_page(page) or _umooc_is_course_page(page):
+                return page
+            pause(page, 0.5)
+        if not clicked:
+            log.warning("课程列表未找到「%s」，尝试直接打开课件页…", name or cid)
+            if cid:
+                try:
+                    page.goto(UMOOC_TEXTBOOK_URL + quote(cid), wait_until="domcontentloaded", timeout=60000)
+                    return page
+                except Exception as exc:
+                    log.debug("直接打开课件页失败：%s", exc)
+            return None
+        log.info("已点击课程「%s」。", result.get("title") or name or cid)
+        deadline = time.time() + 18.0
+        while time.time() < deadline:
+            if page.is_closed():
+                break
+            _umooc_prompt(page)
+            try:
+                state = page.evaluate("""() => ({
+                  url: location.href,
+                  ready: !!document.querySelector('.course-nav, .course-nav-menu, .course-page, .textbook-operation-panle, .directory-table, .course-content-area'),
+                  text: (document.body ? document.body.innerText : '').slice(0, 400)
+                })""")
+            except Exception:
+                state = {}
+            if isinstance(state, dict) and (state.get("ready") or "courseId=" in str(state.get("url") or "")):
+                pause(page, 0.8)
+                return page
+            pause(page, 0.5)
+        return page
+    except Exception as exc:
+        log.warning("自动进入已选优学院课程失败：%s", exc)
+        return None
+
+
 def _umooc_run(args: argparse.Namespace) -> int:
     extension_dirs = resolve_extensions(args)
     args.zoom_rules = load_zoom_rules(getattr(args, "zoom_rules_file", None))
+    args.ai_cfg = _umooc_ai_config(args)
     with sync_playwright() as playwright:
         context = launch_context(playwright, args, extension_dirs)
         try:
@@ -3172,16 +5349,34 @@ def _umooc_run(args: argparse.Namespace) -> int:
             if not _umooc_login(page, args):
                 return 2
 
-            log.info("请在浏览器里选择课程；进入课程后程序会等待 2 秒再点击「课件」。")
-            clicked_courseware = False
+            selected_id = str(getattr(args, "selected_course_id", "") or "").strip()
+            selected_name = str(getattr(args, "selected_course", "") or "").strip()
+            if selected_id or selected_name:
+                entered = _umooc_enter_selected_course(context, page, args)
+                if entered is not None:
+                    page = entered
+                    log.info("已进入已选课程，准备打开「课件」。")
+                else:
+                    log.warning("未能自动进入已选课程，请在浏览器中手动选择课程。")
+            else:
+                log.info("请在浏览器里选择课程；进入课程后程序会自动打开「课件」并学习未完成专题。")
+
             prepared_course_page = False
+            textbook_page: Optional[Page] = None
+            learning_page: Optional[Page] = None
             known_ids = {id(item) for item in context.pages}
-            while not clicked_courseware:
+            while True:
                 page = _umooc_new_page(context, known_ids, page)
+                _umooc_prompt(page)
                 if _umooc_is_course_page(page):
                     log.info("已进入 ua.ulearning.cn 学习页：%s", page.url)
+                    learning_page = page
                     break
-
+                found_textbook = _umooc_find_textbook_page(context, page)
+                if found_textbook is not None:
+                    textbook_page = found_textbook
+                    log.info("已打开课件章节页：%s", found_textbook.url)
+                    break
                 courseware_text, _courseware_parent = _umooc_find_label(page, ["课件"])
                 if courseware_text and not prepared_course_page:
                     log.info("检测到课程页，等待 2 秒加载，并检查「我知道了」提示…")
@@ -3191,49 +5386,54 @@ def _umooc_run(args: argparse.Namespace) -> int:
                     prepared_course_page = True
                     log.info("课程页加载完成，准备进入「课件」。")
                     continue
-
                 if prepared_course_page:
                     clicked = _umooc_js_click_text(page, ["课件"], exact=True)
                     if not clicked:
                         clicked = _umooc_js_click_text(page, ["课件"], exact=False)
                     if clicked:
-                        clicked_courseware = True
-                        log.info("已在课程页点击「课件」，请选择学习专题。")
+                        log.info("已点击「课件」，等待章节列表加载…")
                         pause(page, 1.5)
-                        break
+                        deadline = time.time() + 15.0
+                        while time.time() < deadline:
+                            page = _umooc_new_page(context, known_ids, page)
+                            _umooc_prompt(page)
+                            found = _umooc_find_textbook_page(context, page)
+                            if found is not None:
+                                textbook_page = found
+                                break
+                            pause(page, 0.5)
+                        if textbook_page is not None:
+                            break
+                        prepared_course_page = False
                 _umooc_prompt(page)
                 pause(page, 1.0)
 
-            if not _umooc_is_course_page(page):
-                log.info("请选择学习专题；选择后会打开 ua.ulearning.cn 学习标签页。")
-                known_ids = {id(item) for item in context.pages}
+            if learning_page is not None:
+                # 手动直接进入学习页时沿用单专题流程
+                page = learning_page
+                log.info("已进入学习专题标签页：%s", page.url)
                 while True:
-                    page = _umooc_new_page(context, known_ids, page)
-                    _umooc_prompt(page)
-                    found = _umooc_find_course_page(context, page, args)
-                    if found is not None:
-                        page = found
-                        break
-                    pause(page, 1.0)
-            log.info("已进入学习专题标签页：%s", page.url)
-
-            while True:
-                page = _umooc_wait_player_after_topic(
-                    context, page, args,
-                    previous_url=page.url if page else "") or page
-                result, page = _umooc_player_loop(context, page, args)
-                if result == "end":
-                    log.info("所有专题学习完成，准备关闭 UA 学习标签页。")
-                    _umooc_close_learning_tab(context, page, args)
-                    return 0
+                    page = _umooc_wait_player_after_topic(
+                        context, page, args,
+                        previous_url=page.url if page else "") or page
+                    result, page = _umooc_player_loop(context, page, args)
+                    if result == "end":
+                        log.info("所有专题学习完成，准备关闭 UA 学习标签页。")
+                        _umooc_close_learning_tab(context, page, args)
+                        return 0
+            else:
+                page = textbook_page
+                if page is not None:
+                    log.info("开始自动识别未完成专题/章节…")
+                    page = _umooc_auto_chapters(context, page, args)
+                _umooc_finish_on_course_page(context, page, args)
+                return 0
         finally:
             try:
                 context.close()
             except Exception:
                 pass
     return 0
-
-
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
@@ -3244,12 +5444,24 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--url", default=DEFAULT_URL,
                         help="起始网址；智慧职教默认首页，优学院为登录页")
-    parser.add_argument("--platform", choices=["zjy", "umooc"], default="zjy",
-                        help="运行平台：zjy=智慧职教，umooc=优学院")
+    parser.add_argument("--platform", choices=["zjy", "umooc", "unipus"], default="zjy",
+                        help="运行平台：zjy=智慧职教，umooc=优学院，unipus=U校园（旧版）")
     parser.add_argument("--credentials-file", default=None,
-                        help="优学院账号密码 JSON 文件（由 GUI 保存）")
+                        help="账号密码 JSON 文件（优学院 / U校园，由 GUI 保存）")
+    parser.add_argument("--ai-extensions-dir", default=None,
+                        help="AI 扩展目录（U校园自动答题读取模型与 API Key）")
+    parser.add_argument("--ai-extension-id", default="",
+                        help="指定使用的 AI 扩展 ID；留空自动选择第一个完整配置")
+    parser.add_argument("--ai-web-profile-dir", default=None,
+                        help="免费网页版模型的浏览器登录态目录（U校园使用）")
+    parser.add_argument("--tts-config-file", default=None,
+                        help="语音合成配置文件（U校园语音题使用）")
+    parser.add_argument("--max-steps", type=int, default=200,
+                        help="U校园自动答题最多处理的教程步骤数")
     parser.add_argument("--profile", default=str(base / ".browser-profile"),
                         help="浏览器用户数据目录，用于保存登录状态")
+    parser.add_argument("--session-cookies-file", default=None,
+                        help="登录助手导出的 Cookie JSON，启动浏览器时注入")
     parser.add_argument("--browser", default="msedge", choices=["msedge", "chrome", "chromium"],
                         help="使用本机 Edge / Chrome，或 Playwright 自带 Chromium")
     parser.add_argument("--headless", action="store_true", help="无界面运行（首次登录不要用）")
@@ -3299,6 +5511,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
                         help="网址缩放规则 JSON：按顺序匹配 URL 包含文字")
     parser.add_argument("--course-index-url", default=COURSE_INDEX_URL,
                         help="当前章节学完后返回的课程首页网址")
+    parser.add_argument("--selected-course", default="",
+                        help="GUI 已选择的课程名称；启动后自动进入该课程")
+    parser.add_argument("--selected-course-class", default="",
+                        help="GUI 已选课程的班级，用于区分同名课程")
+    parser.add_argument("--selected-course-id", default="",
+                        help="GUI 已选课程的 courseInfoId，用于校验进入的课程")
     parser.add_argument("--end-confirm-wait", type=float, default=2.0,
                         help="识别到「暂无」后再确认等待的秒数，避免误判")
     parser.add_argument("--finish-on-end", action="store_true",
@@ -3324,8 +5542,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     setup_logging(args.verbose, Path(args.log_file) if args.log_file else None)
-    if getattr(args, "platform", "zjy") == "umooc":
+    platform = getattr(args, "platform", "zjy")
+    if platform == "umooc":
         log.info("优学院自动学习启动（浏览器：%s）", args.browser)
+    elif platform == "unipus":
+        log.info("U校园自动答题启动（浏览器：%s）", args.browser)
     else:
         log.info("智慧职教自动下一节启动（浏览器：%s）", args.browser)
     stop_flag = FileStopFlag(args.stop_file) if getattr(args, "stop_file", None) else None
