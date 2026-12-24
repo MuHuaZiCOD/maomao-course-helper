@@ -382,15 +382,21 @@
 
         <div class="card">
           <div class="card-head">
-            <div><h3>组件动效</h3><p>控制开关过渡和按钮点击弹性的幅度。</p></div>
+            <div><h3>组件动效</h3><p>控制开关、按钮弹性、卡片浮现与切换过渡的幅度。</p></div>
             <span class="mini-chip" id="materialChip">完整</span>
           </div>
           <div class="material-options" id="materialOptions">
-            <button class="material-option" data-material="none"><strong>无</strong><span>关闭动效</span></button>
-            <button class="material-option" data-material="low"><strong>低</strong><span>轻量过渡</span></button>
-            <button class="material-option" data-material="medium"><strong>中</strong><span>开关渐显</span></button>
-            <button class="material-option" data-material="high"><strong>高</strong><span>弹性反馈</span></button>
-            <button class="material-option active" data-material="full"><strong>完整</strong><span>全部动效</span></button>
+            <button class="material-option" data-material="none" type="button"><span class="material-bars" aria-hidden="true"><i></i><i></i><i></i></span><strong>无</strong><span>关闭动效</span></button>
+            <button class="material-option" data-material="low" type="button"><span class="material-bars" aria-hidden="true"><i></i><i></i><i></i></span><strong>低</strong><span>轻量过渡</span></button>
+            <button class="material-option" data-material="medium" type="button"><span class="material-bars" aria-hidden="true"><i></i><i></i><i></i></span><strong>中</strong><span>开关渐显</span></button>
+            <button class="material-option" data-material="high" type="button"><span class="material-bars" aria-hidden="true"><i></i><i></i><i></i></span><strong>高</strong><span>弹性反馈</span></button>
+            <button class="material-option active" data-material="full" type="button"><span class="material-bars" aria-hidden="true"><i></i><i></i><i></i></span><strong>完整</strong><span>全部动效</span></button>
+          </div>
+          <div class="motion-demo" id="motionDemo">
+            <span class="motion-demo-track" aria-hidden="true"><i class="motion-demo-thumb"></i></span>
+            <button class="btn primary motion-demo-btn" id="motionDemoBtn" type="button">点击预览</button>
+            <span class="motion-demo-switch" id="motionDemoSwitch" aria-hidden="true"><i></i></span>
+            <em class="motion-demo-tag" id="motionDemoTag">完整动效</em>
           </div>
         </div>
 

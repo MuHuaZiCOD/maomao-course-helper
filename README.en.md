@@ -38,7 +38,7 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
 ## 1. How to Use
 
 1. Download `MaoMaoHelper-v2.6.0-win64.zip`.
-2. Extract it to any folder. Avoid Chinese characters and spaces in the path.
+2. Right-click the ZIP → Properties → tick "Unblock" → Apply, then extract it to any folder (avoid Chinese characters and spaces in the path); if already extracted, run `解除文件锁定.cmd` in the program folder.
 3. Double-click `猫猫网课助手.exe`.
 4. On first launch, the Software Notice / Disclaimer appears:
    - Read for 5 seconds;
@@ -123,7 +123,7 @@ A portable Windows 10 / 11 app. It drives your local Microsoft Edge browser to a
 - Supports dropdown selection and mouse drag-and-drop questions (word bank fill-in, drag matching / ordering); automation uses human-like pacing and detects platform rate-limit notices ("too frequent / try again later / rate limited") to pause and retry automatically;
 - AI calls support OpenAI-compatible APIs, Anthropic and Gemini; you can switch models in "AI Extensions" at any time.
 
-> If Windows shows "Windows protected your PC", click "More info" → "Run anyway".
+> If Windows shows "Windows protected your PC", click "More info" → "Run anyway"; if Smart App Control blocks it, see the FAQ below or the pinned "问题解决" GitHub Issue.
 >
 > Requires WebView2 Runtime (usually bundled with Windows 10/11) and local Edge.
 
@@ -175,9 +175,17 @@ The app checks GitHub for the latest version on startup, or click "Check for upd
 - Unipus requires saved credentials and a complete AI answering model first;
 - Check each module after switching.
 
-**SmartScreen warning?**
+**Windows protected your PC (SmartScreen)?**
 
-Click "More info" → "Run anyway".
+Click "More info" → "Run anyway". The app is a portable unsigned build, so SmartScreen may show this warning on first launch; you can also right-click the ZIP → Properties → tick "Unblock" before extracting to avoid blocked files.
+
+**Files blocked by Windows / "This file has been blocked"?**
+
+A browser-downloaded ZIP may carry the Windows Mark of the Web, which extracted exe / dll files inherit. Prefer right-clicking the ZIP → Properties → tick "Unblock" → Apply before extracting. If already extracted, run `解除文件锁定.cmd` in the program folder, or run `Get-ChildItem -Recurse -File | Unblock-File` in PowerShell there. The app also clears this mark from its own folder at startup and during auto-updates.
+
+**Blocked by Windows 11 Smart App Control?**
+
+Smart App Control does not allow per-app exceptions: unsigned apps or apps without enough cloud trust are blocked. Wait for a signed build, or manually turn off Smart App Control in Windows Security → App & browser control → Smart App Control (whether it can be re-enabled depends on the Windows build; evaluate the risk yourself). Managed school / enterprise devices may be restricted by policy and require an administrator. See the pinned "问题解决" GitHub Issue for details.
 
 **Missing WebView2?**
 
@@ -248,6 +256,27 @@ python sync_version.py --write
 ./build_portable.ps1 -NoZip       # unpacked directory only
 ```
 
+#### Code Signing and Verification
+
+The default build is unsigned. With a trusted code-signing certificate, the script signs `猫猫网课助手.exe` and verifies the signature:
+
+```powershell
+# Certificate already installed in CurrentUser / LocalMachine store
+$env:MAOMAO_SIGN_THUMBPRINT = "certificate thumbprint"
+./build_portable.ps1
+
+# Or a PFX file (password is read from an environment variable only)
+$env:MAOMAO_SIGN_PFX = "C:\\path\\codesign.pfx"
+$env:MAOMAO_SIGN_PFX_PASSWORD = "certificate password"
+./build_portable.ps1
+
+# Optional: timestamp server (default http://timestamp.digicert.com) and required signing
+$env:MAOMAO_SIGN_TIMESTAMP_URL = "http://timestamp.digicert.com"
+$env:MAOMAO_REQUIRE_SIGN = "1"
+```
+
+The build writes `SHA256SUMS.txt` into the program folder and `MaoMaoHelper-v<version>-win64.zip.sha256` into `dist/`; the release package includes `解除文件锁定.cmd`.
+
 ### Tests
 
 ```powershell
@@ -278,7 +307,8 @@ AI_Extensions/          Workspace AI extension examples and format docs
 license_core.py         AI extension key verification (bundled)
 keygen_gui.py           Key generator GUI (developer-only)
 build_keygen.ps1        Builds the standalone key generator EXE
-build_portable.ps1      PyInstaller packaging script
+build_portable.ps1      PyInstaller packaging script (optional signing and checksums)
+解除文件锁定.cmd         Clears the Windows Mark of the Web from downloaded files
 requirements*.txt       Python dependencies
 ```
 

@@ -163,6 +163,36 @@ def resource_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def clear_zone_identifier(path: Path, skip_dirs: tuple[str, ...] = ("data",)) -> int:
+    """清理 Windows 网络来源标记（Zone.Identifier ADS），返回处理掉标记的文件数。"""
+    if os.name != "nt":
+        return 0
+    root = Path(path)
+    removed = 0
+
+    def _clear(file_path: Path) -> None:
+        nonlocal removed
+        try:
+            os.remove(str(file_path) + ":Zone.Identifier")
+            removed += 1
+        except OSError:
+            pass
+
+    try:
+        if root.is_file():
+            _clear(root)
+            return removed
+        if not root.is_dir():
+            return 0
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for name in filenames:
+                _clear(Path(dirpath) / name)
+    except OSError:
+        pass
+    return removed
+
+
 def pick_data_dir() -> Path:
     candidates = [app_dir() / "data"]
     local = os.environ.get("LOCALAPPDATA")
@@ -2123,6 +2153,7 @@ class ExtensionStore:
                 if target.exists():
                     shutil.rmtree(target)
                 shutil.copytree(source, target)
+                clear_zone_identifier(target, skip_dirs=())
 
                 ext_id = f"installed:{slug}"
                 with self.lock:
@@ -4587,6 +4618,7 @@ class WebApi:
         updater_path = Path(tempfile.gettempdir()) / f"maomao-updater-{os.getpid()}.ps1"
         try:
             _download_asset(asset_url, zip_path)
+            clear_zone_identifier(zip_path)
             extract_root = temp_root / "app"
             extract_root.mkdir()
             root_resolved = extract_root.resolve()
@@ -4601,6 +4633,7 @@ class WebApi:
             candidates = list(extract_root.rglob(f"{APP_NAME}.exe"))
             if not candidates:
                 raise ValueError("更新包里没有找到程序")
+            clear_zone_identifier(extract_root)
             source_dir = candidates[0].parent
             target_dir = app_dir()
             exe_path = Path(sys.executable).resolve()
@@ -5004,6 +5037,15 @@ try {
     Write-Log ("copy failed: " + $_.Exception.Message)
 }
 try {
+    Get-ChildItem -LiteralPath $Target -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        try { Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue } catch {}
+    }
+    Write-Log "unblock ok"
+} catch {
+    Write-Log ("unblock failed: " + $_.Exception.Message)
+}
+try {
+    try { Unblock-File -LiteralPath $Exe -ErrorAction SilentlyContinue } catch {}
     Start-Process -FilePath $Exe -WorkingDirectory $Target
     Write-Log "started"
 } catch {
@@ -5117,6 +5159,12 @@ def _install_window_chrome(window) -> None:
 
 def run_gui() -> int:
     install_kill_on_close_job()
+    try:
+        cleared = clear_zone_identifier(app_dir())
+        if cleared:
+            log.info("已解除程序目录中 %d 个文件的 Windows 网络来源锁定标记", cleared)
+    except Exception:
+        pass
     try:
         import webview
     except Exception as exc:

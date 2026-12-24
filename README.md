@@ -38,7 +38,7 @@ Windows 10 / 11 免安装便携版。用本机 Edge 接管浏览器，自动处�
 ## 一、如何使用
 
 1. 下载 `MaoMaoHelper-v2.6.0-win64.zip`。
-2. 解压到任意目录，建议路径不含中文和空格。
+2. 右键 ZIP →「属性」→ 勾选「解除锁定」→「应用」，再解压到任意目录（建议路径不含中文和空格）；若已解压，可双击程序目录里的 `解除文件锁定.cmd`。
 3. 双击 `猫猫网课助手.exe`。
 4. 第一次启动会弹出「软件公告 / 免责声明」：
    - 阅读满 5 秒；
@@ -124,7 +124,7 @@ Windows 10 / 11 免安装便携版。用本机 Edge 接管浏览器，自动处�
 - 支持下拉菜单题与鼠标拖动组件题（拖动选词填空、拖动匹配 / 排序）；自动答题带拟人操作间隔，检测到平台「操作太频繁 / 请稍后再试 / 限流」提示时会自动暂停等待并重试；
 - AI 接口兼容 OpenAI 兼容接口、Anthropic 与 Gemini，可在「AI 扩展」中随时切换模型。
 
-> 如果 Windows 提示「已保护你的电脑」，点「更多信息」→「仍要运行」。
+> 如果 Windows 提示「已保护你的电脑」，点「更多信息」→「仍要运行」；如果被「智能应用控制」阻止，请查看下方常见问题或 GitHub 置顶的「问题解决」。
 >
 > 需要 WebView2 Runtime（Windows 10/11 一般自带）和本机 Edge 浏览器。
 
@@ -176,9 +176,17 @@ Windows 10 / 11 免安装便携版。用本机 Edge 接管浏览器，自动处�
 - 优学院需要先保存账号密码；
 - 切换模块后分别检查。
 
-**SmartScreen 拦截？**
+**Windows 提示「已保护你的电脑」（SmartScreen）？**
 
-点「更多信息」→「仍要运行」。
+点「更多信息」→「仍要运行」。程序是免安装便携版，首次运行时 SmartScreen 可能给出这一提示；也可先右键 ZIP →「属性」→ 勾选「解除锁定」再解压，减少后续文件被拦截。
+
+**文件被 Windows 锁定 / 提示「此文件已被阻止」？**
+
+浏览器下载的 ZIP 可能带有 Windows 网络来源标记（Mark of the Web），解压后的 exe / dll 会继承该标记。推荐先右键 ZIP →「属性」→ 勾选「解除锁定」→「应用」，再解压；已经解压时，双击程序目录里的 `解除文件锁定.cmd`，或在程序目录打开 PowerShell 执行 `Get-ChildItem -Recurse -File | Unblock-File`。程序启动和自动更新也会自动清理自身目录中的该标记。
+
+**被 Windows 11「智能应用控制」阻止 / 提示无法运行？**
+
+智能应用控制不允许对单个应用放行：未签名或云端可信度不足的程序会被直接阻止。可以等待使用受信任证书签名的版本；或在「Windows 安全中心 → 应用和浏览器控制 → 智能应用控制」中由你自行关闭（关闭后能否重新开启取决于 Windows 版本，请评估风险）。企业 / 学校管理的设备可能受策略限制，需要联系管理员。详见 GitHub Issues 置顶的「问题解决」。
 
 **提示缺少 WebView2？**
 
@@ -249,6 +257,27 @@ python sync_version.py --write
 ./build_portable.ps1 -NoZip       # 只生成解包目录
 ```
 
+#### 代码签名与校验
+
+未配置证书时默认生成未签名构建。配置受信任代码签名证书后，脚本会签名 `猫猫网课助手.exe` 并校验签名：
+
+```powershell
+# 证书已导入当前用户 / 本机证书存储
+$env:MAOMAO_SIGN_THUMBPRINT = "证书指纹"
+./build_portable.ps1
+
+# 或使用 PFX 文件（密码只通过环境变量传入）
+$env:MAOMAO_SIGN_PFX = "C:\\path\\codesign.pfx"
+$env:MAOMAO_SIGN_PFX_PASSWORD = "证书密码"
+./build_portable.ps1
+
+# 可选：时间戳服务（默认 http://timestamp.digicert.com）与强制签名
+$env:MAOMAO_SIGN_TIMESTAMP_URL = "http://timestamp.digicert.com"
+$env:MAOMAO_REQUIRE_SIGN = "1"
+```
+
+构建会在程序目录生成 `SHA256SUMS.txt`，压缩后在 `dist/` 生成 `MaoMaoHelper-v<版本>-win64.zip.sha256`；发布包内附 `解除文件锁定.cmd`。
+
 ### 测试
 
 ```powershell
@@ -280,7 +309,8 @@ AI_Extensions/          工作区 AI 扩展文件夹（示例扩展与格式说�
 license_core.py         AI 扩展密钥解密与校验（随程序分发）
 keygen_gui.py           密钥生成器（图形界面，仅开发使用）
 build_keygen.ps1        把密钥生成器打成独立 EXE
-build_portable.ps1      PyInstaller 打包脚本
+build_portable.ps1      PyInstaller 打包脚本（含可选代码签名与校验）
+解除文件锁定.cmd         清理下载文件的 Windows 网络来源标记
 requirements*.txt       Python 依赖
 ```
 

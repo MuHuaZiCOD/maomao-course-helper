@@ -24,7 +24,7 @@
   const MATERIAL_KEY = "maomao.material";
   const FONT_KEY = "maomao.font";
   const FONT_PRESETS = {
-    yahei: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "微软雅黑", sans-serif',
+    yahei: '"Inter", "Segoe UI Variable Text", "Segoe UI", "MiSans", "PingFang SC", "Microsoft YaHei UI", "微软雅黑", sans-serif',
     shige: '"MaoMaoShiGe", "Microsoft YaHei", sans-serif',
     song: '"SimSun", "Songti SC", "Noto Serif CJK SC", serif',
     kai: '"KaiTi", "楷体", serif',
@@ -35,6 +35,7 @@
   // 组件动效 5 档：无 / 低 / 中 / 高 / 完整
   const MATERIAL_LEVELS = ["none", "low", "medium", "high", "full"];
   const MATERIAL_LABELS = { none: "无", low: "低", medium: "中", high: "高", full: "完整" };
+  const MOTION_DEMO_LABELS = { none: "关闭动效", low: "轻量过渡", medium: "开关渐显", high: "弹性反馈", full: "完整动效" };
   // 旧存储值迁移：verylow -> low，ultra -> full
   const MATERIAL_ALIASES = { verylow: "low", ultra: "full" };
   const DISCLAIMER_KEY = "maomao.disclaimer.v1";
@@ -909,15 +910,46 @@
     if ($("modeToggle")) $("modeToggle").addEventListener("click", toggle);
   }
 
+  function pulseValueNode(node, changed) {
+    if (!node || !changed || app.materialLevel === "none" || app.materialLevel === "low" || reducedMotion()) return;
+    if (typeof node.animate !== "function") return;
+    const duration = { medium: 140, high: 170, full: 200 }[app.materialLevel] || 160;
+    try {
+      node.animate(
+        [
+          { transform: "scale(1)" },
+          { transform: "scale(1.12)", offset: .45 },
+          { transform: "scale(1)" },
+        ],
+        { duration, easing: "cubic-bezier(.34,1.56,.64,1)" }
+      );
+    } catch (_) {}
+  }
+
   function applyTheme(alpha, blur, persist = true) {
     const nextAlpha = Math.min(100, Math.max(30, Number(alpha) || 76));
     const nextBlur = Math.min(40, Math.max(0, Number(blur) || 0));
+    const alphaOut = $("glassAlphaOut");
+    const blurOut = $("glassBlurOut");
+    const prevAlphaText = alphaOut ? alphaOut.textContent : "";
+    const prevBlurText = blurOut ? blurOut.textContent : "";
     document.documentElement.style.setProperty("--glass-alpha", String(nextAlpha / 100));
     document.documentElement.style.setProperty("--glass-blur", `${nextBlur}px`);
     $("glassAlpha").value = String(nextAlpha);
     $("glassBlur").value = String(nextBlur);
-    $("glassAlphaOut").textContent = `${nextAlpha}%`;
-    $("glassBlurOut").textContent = `${nextBlur}px`;
+    if ($("glassAlpha") && $("glassBlur")) {
+      $("glassAlpha").style.setProperty("--range-pct", `${((nextAlpha - 30) / 70) * 100}%`);
+      $("glassBlur").style.setProperty("--range-pct", `${(nextBlur / 40) * 100}%`);
+    }
+    if (alphaOut) alphaOut.textContent = `${nextAlpha}%`;
+    if (blurOut) blurOut.textContent = `${nextBlur}px`;
+    document.querySelectorAll(".theme-preset").forEach((button) => {
+      const active = Number(button.dataset.alpha) === nextAlpha && Number(button.dataset.blur) === nextBlur;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    pulseValueNode(alphaOut, prevAlphaText !== (alphaOut ? alphaOut.textContent : ""));
+    pulseValueNode(blurOut, prevBlurText !== (blurOut ? blurOut.textContent : ""));
     if (persist) {
       localStorage.setItem(THEME_KEY, JSON.stringify({ alpha: nextAlpha, blur: nextBlur }));
     }
@@ -931,14 +963,20 @@
   function applyMaterial(level, persist = true) {
     const next = normalizeMaterial(level);
     app.materialLevel = next;
+    document.body.dataset.material = next;
     MATERIAL_LEVELS.forEach((item) => {
       document.body.classList.toggle(`material-${item}`, item === next);
     });
     document.querySelectorAll(".material-option").forEach((button) => {
-      button.classList.toggle("active", button.dataset.material === next);
+      const active = button.dataset.material === next;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
     });
     const chip = $("materialChip");
     if (chip) chip.textContent = MATERIAL_LABELS[next];
+    const tag = $("motionDemoTag");
+    if (tag) tag.textContent = MOTION_DEMO_LABELS[next] || MATERIAL_LABELS[next];
+    playMotionDemo();
     if (persist) {
       try {
         localStorage.setItem(MATERIAL_KEY, next);
@@ -958,6 +996,8 @@
         toast(`组件动效：${MATERIAL_LABELS[app.materialLevel]}`);
       });
     });
+    const demoBtn = $("motionDemoBtn");
+    if (demoBtn) demoBtn.addEventListener("click", playMotionDemo);
   }
 
   function applyFont(fontId, persist = true) {
@@ -995,6 +1035,89 @@
         toast(`界面字体：${FONT_LABELS[app.fontId]}`);
       });
     });
+  }
+
+  let motionDemoTimer = 0;
+  const segmentedSchedules = [];
+
+  function playMotionDemo() {
+    const demo = $("motionDemo");
+    const sw = $("motionDemoSwitch");
+    if (!demo) return;
+    window.clearTimeout(motionDemoTimer);
+    demo.classList.remove("is-played");
+    if (sw) sw.classList.remove("on");
+    void demo.offsetWidth;
+    window.requestAnimationFrame(() => {
+      demo.classList.add("is-played");
+      if (sw) sw.classList.add("on");
+    });
+    motionDemoTimer = window.setTimeout(() => {
+      demo.classList.remove("is-played");
+      if (sw) sw.classList.remove("on");
+    }, 1400);
+  }
+
+  function initSegmentedIndicators() {
+    const groups = [$("aiRegionTabs"), $("aiEffortGroup")].filter(Boolean);
+    groups.forEach((group) => {
+      if (group.querySelector(":scope > .seg-thumb")) return;
+      group.classList.add("seg-control");
+      const thumb = document.createElement("span");
+      thumb.className = "seg-thumb";
+      thumb.setAttribute("aria-hidden", "true");
+      group.insertBefore(thumb, group.firstChild);
+      const place = () => {
+        const active = group.querySelector("button.active");
+        if (!active) {
+          thumb.style.opacity = "0";
+          return;
+        }
+        const gr = group.getBoundingClientRect();
+        const ar = active.getBoundingClientRect();
+        if (!ar.width || !ar.height) {
+          thumb.style.opacity = "0";
+          return;
+        }
+        thumb.style.opacity = "1";
+        thumb.style.width = `${ar.width}px`;
+        thumb.style.height = `${ar.height}px`;
+        thumb.style.transform = `translate(${ar.left - gr.left}px, ${ar.top - gr.top}px)`;
+      };
+      const schedule = () => window.requestAnimationFrame(place);
+      try {
+        new MutationObserver(schedule).observe(group, { subtree: true, attributes: true, attributeFilter: ["class"] });
+      } catch (_) {}
+      window.addEventListener("resize", schedule);
+      segmentedSchedules.push(schedule);
+      schedule();
+    });
+  }
+
+  function refreshSegmentedIndicators() {
+    segmentedSchedules.forEach((schedule) => schedule());
+  }
+
+  function initDawnEffects() {
+    document.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      if (app.materialLevel === "none" || app.materialLevel === "low" || reducedMotion()) return;
+      const host = event.target && event.target.closest
+        ? event.target.closest(".btn, .theme-preset, .icon-btn, .material-option, .font-option, .ext-choice, .course-tile, .stat")
+        : null;
+      if (!host || host.disabled || host.classList.contains("is-skeleton")) return;
+      const rect = host.getBoundingClientRect();
+      const ring = document.createElement("span");
+      ring.className = "du-press";
+      ring.style.left = `${event.clientX - rect.left}px`;
+      ring.style.top = `${event.clientY - rect.top}px`;
+      host.appendChild(ring);
+      window.setTimeout(() => {
+        try { ring.remove(); } catch (_) {}
+      }, 560);
+    }, { passive: true });
+    initSegmentedIndicators();
+    window.addEventListener("resize", refreshSegmentedIndicators);
   }
 
   function initTheme() {
@@ -1143,6 +1266,13 @@
       panel.classList.toggle("active", panel.id === `panel-${name}`);
     });
     refreshSelectionIndicators();
+    const activeDockBtn = document.querySelector(`.dock-item[data-panel="${name}"]`);
+    if (activeDockBtn && app.materialLevel !== "none" && !reducedMotion()) {
+      activeDockBtn.classList.remove("pop");
+      void activeDockBtn.offsetWidth;
+      activeDockBtn.classList.add("pop");
+      window.setTimeout(() => activeDockBtn.classList.remove("pop"), 380);
+    }
     const [title, defaultSub] = TITLES[name] || TITLES.dashboard;
     const activeModule = app.state?.active_module;
     const sub = name === "account" && activeModule === "ulearning"
@@ -1682,13 +1812,13 @@
     const aiReady = !isUnipus || !!state.unipus_ai?.ready;
     $("startBtn").disabled = !ready || running || (!isCredential && !!state.login_running) || (isCredential && profileLoading) || (isUnipus && !aiReady);
     $("stopBtn").disabled = !running;
-    $("statZoom").textContent = `${state.config?.default_zoom ?? 33}%`;
-    $("statRate").textContent = `${Number(state.config?.rate ?? 3.65).toFixed(2)}×`;
-    $("heroRate").textContent = `${Number(state.config?.rate ?? 3.65).toFixed(2)}×`;
-    $("heroZoom").textContent = `${state.config?.default_zoom ?? 33}%`;
+    swapText($("statZoom"), `${state.config?.default_zoom ?? 33}%`);
+    swapText($("statRate"), `${Number(state.config?.rate ?? 3.65).toFixed(2)}×`);
+    swapText($("heroRate"), `${Number(state.config?.rate ?? 3.65).toFixed(2)}×`);
+    swapText($("heroZoom"), `${state.config?.default_zoom ?? 33}%`);
     const activeModule = state.active_module || "zjy";
-    $("statExt").textContent = String((state.extensions || [])
-      .filter((ext) => ext.enabled && ext.enabled[activeModule]).length);
+    swapText($("statExt"), String((state.extensions || [])
+      .filter((ext) => ext.enabled && ext.enabled[activeModule]).length));
     $("runStateChip").textContent = running ? "运行中" : "待命";
     $("runStateChip").classList.toggle("on", running);
     const selected = state.selected_course || {};
@@ -2054,6 +2184,7 @@
       }
       $("extBack").hidden = name === "home";
       $("extWindow").dataset.view = name;
+      window.requestAnimationFrame(refreshSegmentedIndicators);
     };
     if (!current || current === next || instant) {
       apply();
@@ -3680,6 +3811,7 @@
     initTheme();
     initMaterial();
     initFont();
+    initDawnEffects();
     initModuleNav();
     initMode();
     initAccent();
